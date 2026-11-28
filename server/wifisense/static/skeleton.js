@@ -13,15 +13,18 @@ const BONES = [
   ["rightHip", "rightKnee"], ["rightKnee", "rightAnkle"],
 ];
 
-const POSES = ["lopend", "staand", "zittend", "liggend"];
+const LEGACY_POSES = { walking: "lopend", standing: "staand", sitting: "zittend", lying: "liggend" };
+const POSES = Object.keys(LEGACY_POSES);
+const legacyPosture = (key) => Object.hasOwn(LEGACY_POSES, key) ? LEGACY_POSES[key] : key;
+const canonicalPosture = (key) => POSES.find((pose) => LEGACY_POSES[pose] === key) ?? key;
 const TAU = 2 * Math.PI;
 const TRANSITION_SECONDS = 0.6;
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
 function bodyPose(posture, phase, idle, speed) {
-  const walking = posture === "lopend";
-  const seated = posture === "zittend";
-  const lying = posture === "liggend";
+  const walking = posture === "walking";
+  const seated = posture === "sitting";
+  const lying = posture === "lying";
   const breath = Math.sin(idle) * 0.015;
   const sway = Math.sin(idle * 0.53) * 0.024;
   const stride = clamp(speed * 0.24, 0.08, 0.36);
@@ -59,7 +62,8 @@ function bodyPose(posture, phase, idle, speed) {
 }
 
 function poseWeights(posture) {
-  const current = POSES.includes(posture) ? posture : "staand";
+  const key = canonicalPosture(posture);
+  const current = POSES.includes(key) ? key : "standing";
   return POSES.map((pose) => Number(pose === current));
 }
 

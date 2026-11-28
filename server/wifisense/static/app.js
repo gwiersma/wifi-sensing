@@ -4,7 +4,6 @@ const S = 100;          // svg-eenheden per meter
 const GAP = 0.6;        // meter tussen automatisch geplaatste ruimtes
 const PAD = 0.5;
 const HEADROOM = 1.8;  // meter boven de bovenste ruimte voor de staande skeletten
-const POSTURE_LABEL = { lopend: "lopend", staand: "staand", zittend: "zittend", liggend: "liggend" };
 const PERSON_COLORS = ["#e0702b", "#2b7de0", "#2f9e6a", "#c2453a", "#9a5bd1", "#c9821a", "#1d9aa8", "#d14f8f"];
 
 const ui = {
@@ -23,9 +22,15 @@ const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (v, d = 1) => (v == null ? "–" : Number(v).toFixed(d));
 const color = (id) => PERSON_COLORS[((Number(id) - 1) % PERSON_COLORS.length + PERSON_COLORS.length) % PERSON_COLORS.length] ?? PERSON_COLORS[0];
-const postureLabel = (p) => Object.hasOwn(POSTURE_LABEL, p) ? POSTURE_LABEL[p] : p;
+const postureLabel = (p) => {
+  const key = canonicalPosture(p);
+  return tr(key, legacyPosture(key));
+};
 const pref = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* geen opslag */ } };
+const language = pref("language", navigator.language).toLowerCase().split("-")[0];
+const tr = (en, nl) => language === "nl" ? nl : en;
+$("#flash-link").textContent = tr("Install ESP32 firmware", "ESP32-firmware installeren");
 const plan = $("#plan");
 const excludedLinkTooltip = $("#excluded-link-tooltip");
 const skeletons = new PlanSkeletons($("#plan-skeletons"), S, color, postureLabel);
@@ -50,14 +55,18 @@ function connect() {
 
 async function api(method, url, body) {
   const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  if (!r.ok) {
+    const { detail } = await r.json().catch(() => ({}));
+    const message = Array.isArray(detail) ? detail.map(({ loc, msg }) => `${loc.slice(1).join(".")}: ${msg}`).join("; ") : detail;
+    throw new Error(message || r.statusText);
+  }
   return r.json();
 }
 
 // ------------------------------------------------------------------- render
 function render() {
   if (!ui.liveState) return;
-  const st = ui.state = applyRoomChanges(ui.liveState);
+  const st = ui.state = applyFloorChanges(applyRoomChanges(ui.liveState));
   if (roomEd.follow) {
     const floor = st.floors.find((f) => f.name === roomEd.follow.name);
     if (floor) {
@@ -71,6 +80,7 @@ function render() {
     ui.floor = pref("floor", st.floors[0]?.id);
     if (ui.floor !== "__all" && !st.floors.some((f) => f.id === ui.floor)) ui.floor = st.floors[0]?.id;
   }
+  if (ui.floor === "__all" && !st.floors.length) ui.floor = null;
   const rooms = visibleRooms();
   if (!rooms.some((r) => r.id === ui.room)) {
     selectEditRoom(rooms.find((r) => r.id === pref("room", null))?.id ?? rooms[0]?.id ?? null);
@@ -82,6 +92,7 @@ function render() {
   }
   renderHouse(st);
   renderFloors(st);
+  renderFloorEditor();
   refreshActivity();
   renderPlan(st);
   skeletons.sync(st.rooms);
@@ -113,12 +124,14 @@ function renderFloors(st) {
       <span class="badge">${presence ? "● " : ""}${esc(count)}</span></button>`;
   let html = st.floors.map((f) => btn(f.id, f.name, f.count, f.presence)).join("");
   if (st.floors.length > 1) html += btn("__all", "Alle verdiepingen", st.count, st.presence);
+  html += `<button type="button" id="new-floor" aria-expanded="${floorEd.creating}"
+    aria-controls="floor-form" ${floorControlsLocked() ? "disabled" : ""}>${tr("+ Floor", "+ Verdieping")}</button>`;
   renderMarkup($("#floors"), html);
 }
 
 function visibleRooms() {
   const st = ui.state;
-  const floor = st.floors.find((f) => f.id === ui.floor);
+  const floor = selectedFloor();
   return ui.floor === "__all" ? st.rooms : st.rooms.filter((r) => floor?.name === r.floor);
 }
 
@@ -229,6 +242,67 @@ function planLinks(room, nodes, linkScore) {
   }).join("");
 }
 
+function shapePaths(boxes) {
+  // Use the rectangle edges as grid lines. A segment is on the perimeter
+  // exactly when it has floor area on one side.
+  const px = (m) => Number((m * S).toFixed(7));
+  const edges = boxes.map(({ x, y, width, depth }) => [px(x), px(y), px(x + width), px(y + depth)]);
+  const coords = (axis) => [...new Set(edges.flatMap((b) => [b[axis], b[axis + 2]]))].sort((a, b) => a - b);
+  const xs = coords(0), ys = coords(1);
+  const cells = ys.slice(1).map(() => new Uint8Array(xs.length - 1));
+  let fill = "", outline = "";
+  for (const [x0, y0, x1, y1] of edges) {
+    fill += `M${x0} ${y0}H${x1}V${y1}H${x0}Z`;
+    const left = xs.indexOf(x0), right = xs.indexOf(x1);
+    for (let row = ys.indexOf(y0); row < ys.indexOf(y1); row++) cells[row].fill(1, left, right);
+  }
+  for (const [row, cols] of cells.entries()) {
+    const y = ys[row], bottom = ys[row + 1];
+    for (let col = 0; col < cols.length; col++) {
+      if (!cols[col]) continue;
+      const x = xs[col], right = xs[col + 1];
+      if (!cells[row - 1]?.[col]) outline += `M${x} ${y}H${right}`;
+      if (!cells[row + 1]?.[col]) outline += `M${x} ${bottom}H${right}`;
+      if (!cols[col - 1]) outline += `M${x} ${y}V${bottom}`;
+      if (!cols[col + 1]) outline += `M${right} ${y}V${bottom}`;
+    }
+  }
+  return { fill, outline };
+}
+
+function renderMeterGrid(visible) {
+  const { x, y, width, height } = plan.viewBox.baseVal;
+  let grid = "";
+  if (visible) {
+    grid = `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="url(#meter-grid)"/>`;
+    const step = Math.max(1, Math.ceil(Math.max(width, height) / (20 * S))) * S;
+    for (let tick = Math.ceil((x + 10) / step) * step; tick < x + width - 25; tick += step) {
+      grid += `<text x="${tick + 3}" y="${y + 17}">${tick / S} m</text>`;
+    }
+    for (let tick = Math.ceil((y + 25) / step) * step; tick < y + height - 5; tick += step) {
+      grid += `<text x="${x + 6}" y="${tick - 4}">${tick / S} m</text>`;
+    }
+  }
+  renderMarkup($("#plan-grid"), grid);
+}
+
+function planBoxes(room) {
+  const index = roomEd.box?.room === room.id ? roomEd.box.index : null;
+  return localBoxes(room).map((b, i) =>
+    `<rect class="room-box ${index === i ? "box-selected" : ""}" data-box="${i}" ${rectAttrs(b)}/>`).join("");
+}
+
+function renderBoxPreview() {
+  const drag = roomEd.drag;
+  const box = isBoxDrag(drag) ? drag.preview : roomEd.draft;
+  const drawing = drag?.kind === "room-draw" || !!roomEd.draft;
+  renderMarkup($("#room-draft"), box ? `
+    ${drawing ? `<rect class="room-draft-box" ${rectAttrs(box)}/>` : ""}
+    <text class="box-dimensions" x="${box.x * S + 6}" y="${box.y * S - 8}">
+      ${fmt(box.width, 2)} × ${fmt(box.depth, 2)} m
+    </text>` : "");
+}
+
 function renderPlan(st) {
   const { blocks } = layoutAll();
   const showHeat = $("#opt-heat").checked, showLinks = $("#opt-links").checked, showTruth = $("#opt-truth").checked;
@@ -236,6 +310,7 @@ function renderPlan(st) {
   if (!showLinks) excludedLinkTooltip.hidden = true;
   plan.classList.toggle("layout-editing", roomEd.active && !ui.editing);
   plan.classList.toggle("zone-drawing", !!roomEd.drawing);
+  plan.classList.toggle("room-drawing", roomEd.drawingRoom && !ui.editing);
   const linkScore = new Map(st.links.map((l) => [`${l.tx}>${l.rx}`, l]));
   const rooms = blocks.flatMap((b) => b.rooms);
   const minX = rooms.length ? Math.min(...rooms.map((r) => r.ox)) : 0;
@@ -245,6 +320,7 @@ function renderPlan(st) {
   for (const b of blocks) {
     if (b.floor) out += `<text class="room-name" x="${(minX - PAD) * S + 10}" y="${b.titleY * S}">${esc(b.floor.name)}</text>`;
     for (const base of b.rooms) {
+      const clip = `room-shape-${origins.size}`;
       const r = previewRoom(base);
       const y = r.oy + b.oy;
       origins.set(r.id, { x: r.ox, y });
@@ -257,9 +333,13 @@ function renderPlan(st) {
       const online = st.online || {};
       const selected = ui.room === r.id;
       const editable = roomEd.active && !ui.editing;
+      const boxes = localBoxes(r);
+      const { fill, outline } = shapePaths(boxes);
       let g = `<g class="room ${r.presence ? "on" : ""} ${selected ? "selected" : ""} ${editing ? "editing" : ""}"
                  data-room="${esc(r.id)}" transform="translate(${ox},${oy})">
-        <rect class="room-rect" width="${r.width * S}" height="${r.depth * S}" rx="6"/>`;
+        <clipPath id="${clip}"><path d="${fill}"/></clipPath>
+        <path class="room-rect" d="${fill}"/>
+        <g clip-path="url(#${clip})">`;
       const heatLayer = (url) => `<image class="plan-heat" href="${url}" ${rectAttrs(r)} preserveAspectRatio="none"/>`;
       if (showHeat && r.image) g += heatLayer(heatImage(r));
       if (showActivity) {
@@ -268,6 +348,8 @@ function renderPlan(st) {
         for (const z of roomSuggestions(r.id)) g += `<rect class="zone-suggestion" ${rectAttrs(z)} rx="6"/>`;
       }
       g += privacyAreas(r);
+      g += `</g><path class="room-outline" d="${outline}"/>`;
+      if (editable && selected && !roomEd.drawing && !roomEd.drawingRoom) g += planBoxes(r);
       g += planZones(r, editable);
       if (showLinks) g += planLinks(r, nodes, linkScore);
       g += sharedWallLines(r);
@@ -279,13 +361,17 @@ function renderPlan(st) {
       if (showTruth && r.simulation) {
         for (const t of r.simulation) {
           g += `<circle class="truth" cx="${t.x * S}" cy="${t.y * S}" r="24"/>
-                <text class="truth-label" x="${t.x * S + 26}" y="${t.y * S + 4}">sim: ${esc(t.posture)}</text>`;
+                <text class="truth-label" x="${t.x * S + 26}" y="${t.y * S + 4}">sim: ${esc(postureLabel(t.posture))}</text>`;
         }
       }
-      g += `<text class="room-name" x="14" y="28">${esc(r.name)}</text>
-            <text class="room-sub" x="14" y="48">${r.presence ? `${esc(r.count)} ${r.count === 1 ? "persoon" : "personen"}` : "leeg"}</text>`;
-      if (editable && selected && !roomEd.drawing) {
-        g += resizeHandle(r.width, r.depth, "room");
+      const labelBox = boxes.reduce((a, b) => b.y < a.y || (a.y === b.y && b.x < a.x) ? b : a);
+      const labelX = labelBox.x * S + 14, labelY = labelBox.y * S;
+      g += `<text class="room-name" x="${labelX}" y="${labelY + 28}">${esc(r.name)}</text>
+            <text class="room-sub" x="${labelX}" y="${labelY + 48}">${r.presence ? `${esc(r.count)} ${r.count === 1 ? "persoon" : "personen"}` : "leeg"}</text>`;
+      if (editable && selected && !roomEd.drawing && !roomEd.drawingRoom) {
+        const index = roomEd.box?.room === r.id ? roomEd.box.index : null;
+        const box = boxes[index];
+        if (box) g += `<g data-box="${index}">${resizeHandle(box.x + box.width, box.y + box.depth, "box")}</g>`;
         const z = selectedZone(r);
         if (z) {
           const { index, field } = roomEd.zone;
@@ -300,12 +386,15 @@ function renderPlan(st) {
       else out += g + "</g>";
     }
   }
-  const sidePad = 1;
-  const bottomPad = 0.95;
+  const sidePad = roomEd.drawingRoom ? 4.5 : 1;
+  const topPad = roomEd.drawingRoom ? 4.5 : HEADROOM;
+  const bottomPad = roomEd.drawingRoom ? 4.5 : 0.95;
   if (!roomEd.drag) plan.setAttribute("viewBox", rooms.length
-    ? `${(minX - sidePad) * S} ${(minY - HEADROOM) * S} ${(maxX - minX + 2 * sidePad) * S} ${(maxY - minY + HEADROOM + bottomPad) * S}`
-    : "0 0 100 100");
+    ? `${(minX - sidePad) * S} ${(minY - topPad) * S} ${(maxX - minX + 2 * sidePad) * S} ${(maxY - minY + topPad + bottomPad) * S}`
+    : selectedFloor() ? "-50 -50 700 500" : "0 0 100 100");
   renderMarkup($("#plan-rooms"), out + foreground);
+  renderMeterGrid(roomEd.active && !ui.editing && !!selectedFloor());
+  renderBoxPreview();
   skeletons.setLayout(origins);
 }
 
@@ -325,6 +414,7 @@ function renderRoomCard() {
   renderMarkup(el, `
     <div class="room-head"><h2>${esc(r.name)}</h2><span class="pill ${r.presence ? "on" : ""}">${r.presence ? "bezet" : "leeg"}</span></div>
     <div class="meta empty">${esc(r.floor)} · ${fmt(r.width)} × ${fmt(r.depth)} m · ${r.nodes.length} nodes · ${r.links.length} actieve links</div>
+    ${(r.warnings ?? []).map((warning) => `<p class="node-warning">${esc(warning)}</p>`).join("")}
     <div class="stats">
       <div class="stat"><b>${esc(r.count)}</b><span>personen</span></div>
       <div class="stat"><b>${fmt(r.motion_level)}</b><span>beweging</span></div>
@@ -342,8 +432,8 @@ function renderStatus(st) {
     : `${c.calibrated_links}/${c.total_links} links gekalibreerd`;
   const ts = $("#train-status");
   ts.className = "status" + (t.recording ? " active" : "");
-  const counts = Object.entries(t.counts).map(([k, v]) => `${k}: ${v}`).join(", ") || "nog geen voorbeelden";
-  ts.textContent = t.recording ? `Opname '${t.recording}'… nog ${Math.ceil(t.remaining)} s`
+  const counts = Object.entries(t.counts).map(([k, v]) => `${postureLabel(k)}: ${v}`).join(", ") || "nog geen voorbeelden";
+  ts.textContent = t.recording ? `Opname '${postureLabel(t.recording)}'… nog ${Math.ceil(t.remaining)} s`
     : `${t.trained ? "Model getraind" : "Heuristiek actief"} – ${counts}`;
   $("#cal-all").disabled = c.active;
   $("#cal-room").disabled = c.active || !selectedRoom();
@@ -426,10 +516,20 @@ function renderLinks(st) {
 
 // ------------------------------------------------------------------- events
 $("#floors").addEventListener("click", (e) => {
+  if (e.target.closest("#new-floor") && !floorControlsLocked()) {
+    floorEd.creating = !floorEd.creating;
+    editStatus("", false, "#floor-status");
+    render();
+    if (floorEd.creating) $("#floor-form input").focus();
+    return;
+  }
   const b = e.target.closest("button[data-floor]");
   if (!b || b.disabled || ui.editing || ui.layoutBusy || roomEd.busy || roomEd.drag || b.dataset.floor === ui.floor) return;
   ui.floor = b.dataset.floor; setPref("floor", ui.floor);
+  floorEd.creating = false;
+  editStatus("", false, "#floor-status");
   roomEd.follow = null;
+  stopRoomDrawing();
   roomEd.drawing = false;
   roomEd.addingRoom = false;
   editStatus();
@@ -448,7 +548,8 @@ function svgPoint(evt, el, inverse = el.getScreenCTM().inverse()) {
 plan.addEventListener("pointerdown", (e) => {
   excludedLinkTooltip.hidden = true;
   if (e.button !== 0 || ui.layoutBusy || ui.drag || roomEd.busy || roomEd.drag || (roomEd.active && roomEd.resetting && !ui.editing)) return;
-  const roomEl = e.target.closest("[data-room]"); if (!roomEl) return;
+  const roomEl = e.target.closest("[data-room]");
+  if (startBoxDrag(e, roomEl) || !roomEl) return;
   const rid = roomEl.dataset.room;
   if (ui.editing === rid && e.target.dataset.mac) {
     e.preventDefault();
@@ -509,8 +610,11 @@ for (const id of ["#opt-heat", "#opt-links", "#opt-truth"]) {
 
 $("#cal-room").addEventListener("click", () => api("POST", "/api/calibrate", { duration: 30, room: ui.room }).catch(alertErr));
 $("#cal-all").addEventListener("click", () => api("POST", "/api/calibrate", { duration: 30 }).catch(alertErr));
-$("#train-rec").addEventListener("click", () =>
-  api("POST", "/api/training/record", { label: $("#train-label").value, duration: 15, room: ui.room }).catch(alertErr));
+$("#train-rec").addEventListener("click", () => {
+  const key = $("#train-label").value;
+  const label = Object.hasOwn(ui.state.posture_counts, key) ? key : legacyPosture(key);
+  api("POST", "/api/training/record", { label, duration: 15, room: ui.room }).catch(alertErr);
+});
 $("#train-clear").addEventListener("click", () => {
   if (confirm("Alle houding-trainingsdata wissen?")) api("POST", "/api/training/clear").catch(alertErr);
 });
@@ -518,6 +622,7 @@ $("#train-clear").addEventListener("click", () => {
 function setLayoutBusy(busy) {
   ui.layoutBusy = busy;
   renderFloors(ui.state);
+  renderFloorEditor();
   renderUnknown(ui.state);
   updateLayoutControls();
   renderRoomEditor();
@@ -533,6 +638,7 @@ async function startLayout(room) {
     if (ui.room !== room.id) return false;
     ui.editing = room.id;
     roomEd.drawing = false;
+    stopRoomDrawing();
     ui.editNodes = data.nodes;
     renderNodes(ui.state);
     renderNodeWarnings();
@@ -614,5 +720,8 @@ $("#links").closest("details").addEventListener("toggle", () => renderLinks(ui.s
 
 function alertErr(err) { alert(`Mislukt: ${err.message}`); }
 
+for (const option of document.querySelectorAll("#activity-posture option, #train-label option")) {
+  if (option.value !== "total") option.textContent = postureLabel(option.value);
+}
 initRoomEditor();
 connect();

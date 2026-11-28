@@ -17,6 +17,10 @@
 </header>
 
 <nav class="floors" id="floors"></nav>
+<div class="floor-controls">
+  <form id="floor-form" class="room-form create-room" hidden></form>
+  <p id="floor-status" class="hint" role="status" hidden></p>
+</div>
 
 <main class="layout">
   <section class="plan-wrap">
@@ -25,15 +29,16 @@
       <label><input type="checkbox" id="opt-activity"> Activiteit</label>
       <select id="activity-posture" aria-label="Houding op de activiteitskaart" hidden>
         <option value="total">alles</option>
-        <option value="lopend">lopend</option>
-        <option value="staand">staand</option>
-        <option value="zittend">zittend</option>
-        <option value="liggend">liggend</option>
+        <option value="walking">lopend</option>
+        <option value="standing">staand</option>
+        <option value="sitting">zittend</option>
+        <option value="lying">liggend</option>
       </select>
       <label><input type="checkbox" id="opt-links"> links</label>
       <label><input type="checkbox" id="opt-truth" checked> simulatie-waarheid</label>
       <button type="button" id="edit-rooms" class="small ghost" aria-pressed="false" disabled>Indeling</button>
       <button type="button" id="new-room" class="small ghost" aria-expanded="false" hidden>+ Ruimte</button>
+      <button type="button" id="draw-room" class="small ghost" aria-pressed="false" hidden></button>
       <button type="button" id="new-zone" class="small ghost" aria-pressed="false" hidden>+ Zone</button>
     </div>
     <form id="create-room" class="room-form create-room" hidden>
@@ -44,7 +49,9 @@
         <button type="submit">Ruimte maken</button>
       </fieldset>
     </form>
+    <form id="draw-room-form" class="room-form create-room" hidden></form>
     <p class="hint">WiFi detecteert geen muren. Teken zelf de ruimtes. De activiteitskaart laat zien waar mensen lopen, staan, zitten of liggen en stelt zones voor.</p>
+    <p id="empty-floor" class="hint" hidden></p>
     <p id="room-edit-status" class="hint" role="status" hidden></p>
     <p id="activity-status" class="hint error" role="status" hidden></p>
     <svg id="plan" class="plan" xmlns="http://www.w3.org/2000/svg">
@@ -53,9 +60,18 @@
           <rect class="privacy-hatch-ground" width="8" height="8"/>
           <path class="privacy-hatch-line" d="M0 0V8"/>
         </pattern>
+        <pattern id="snap-grid" width="10" height="10" patternUnits="userSpaceOnUse">
+          <path class="grid-minor" d="M10 0H0V10"/>
+        </pattern>
+        <pattern id="meter-grid" width="100" height="100" patternUnits="userSpaceOnUse">
+          <rect width="100" height="100" fill="url(#snap-grid)"/>
+          <path class="grid-major" d="M100 0H0V100"/>
+        </pattern>
       </defs>
       <g id="plan-rooms"></g>
+      <g id="plan-grid" aria-hidden="true"></g>
       <g id="plan-skeletons" aria-hidden="true"></g>
+      <g id="room-draft" aria-hidden="true"></g>
     </svg>
     <div id="excluded-link-tooltip" role="tooltip" hidden>uitgesloten: loopt door privégebied</div>
     <div class="legend">
@@ -69,6 +85,7 @@
     <section class="card" id="room-card"></section>
     <section class="card" id="room-editor" hidden>
       <div id="room-details-panel"></div>
+      <section id="box-editor"></section>
       <section class="privacy-settings" aria-labelledby="privacy-title">
         <h3 id="privacy-title">Privacy</h3>
         <p class="hint" id="privacy-hint">Muren die je deelt met de buren: daar wordt een strook uitgesloten. Zet geen nodes op een gedeelde muur.</p>
@@ -97,10 +114,10 @@
       <p class="hint">Ga met <b>één persoon</b> in deze ruimte in de gekozen houding staan/zitten/liggen en start de opname.</p>
       <div class="row">
         <select id="train-label">
-          <option value="staand">staand</option>
-          <option value="zittend">zittend</option>
-          <option value="liggend">liggend</option>
-          <option value="lopend">lopend</option>
+          <option value="standing">staand</option>
+          <option value="sitting">zittend</option>
+          <option value="lying">liggend</option>
+          <option value="walking">lopend</option>
         </select>
         <button id="train-rec" disabled>Opnemen (15 s)</button>
       </div>
@@ -110,6 +127,7 @@
 
     <section class="card">
       <h3>Nodes <button id="edit-layout" class="small ghost" disabled>indeling bewerken</button></h3>
+      <a id="flash-link" href="/flash">Install ESP32 firmware</a>
       <div id="node-warnings" aria-live="polite"></div>
       <div id="nodes"></div>
       <div id="unknown"></div>

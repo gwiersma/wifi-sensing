@@ -65,6 +65,10 @@ button, select, input { font: inherit; color: inherit; }
 .floors button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
 .floors .badge { font-size: 12px; opacity: .85; }
 
+.floor-controls { padding: 0 20px; }
+.floor-controls form, #floor-status { margin-top: 8px; }
+#floor-delete-hint { margin: 6px 0 0; }
+
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; padding: 0 20px 20px; }
 @media (max-width: 960px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 
@@ -83,9 +87,10 @@ button, select, input { font: inherit; color: inherit; }
 .node.low { background: var(--low); } .node.high { background: var(--high); }
 
 /* plattegrond */
-.room-rect { fill: var(--room); stroke: var(--ink); stroke-width: 4; cursor: pointer; }
+.room-rect { fill: var(--room); cursor: pointer; }
+.room-outline { fill: none; stroke: var(--ink); stroke-width: 4; stroke-linecap: square; pointer-events: none; }
 .room.on .room-rect { fill: var(--room-on); }
-.room.selected .room-rect { stroke: var(--accent); stroke-width: 6; }
+.room.selected .room-outline { stroke: var(--accent); stroke-width: 6; }
 .room-name { font-size: 20px; font-weight: 650; fill: var(--ink); }
 .room-sub { font-size: 15px; fill: var(--muted); }
 .zone-rect { fill: none; stroke: var(--zone); stroke-width: 2; stroke-dasharray: 8 6; }
@@ -113,6 +118,20 @@ button, select, input { font: inherit; color: inherit; }
 .resize-handle { fill: var(--accent); stroke: var(--panel); stroke-width: 2; cursor: nwse-resize; }
 .zone-drawing .selected .room-rect, .zone-drawing .selected .zone-rect,
 .zone-drawing .selected .room-name, .zone-drawing .selected .room-sub { cursor: crosshair; }
+#plan-grid, #room-draft { pointer-events: none; }
+.grid-minor, .grid-major { fill: none; stroke: var(--muted); }
+.grid-minor { opacity: .16; stroke-width: .6; }
+.grid-major { opacity: .45; stroke-width: 1.4; }
+#plan-grid text, .box-dimensions {
+  fill: var(--ink); font-size: 14px; paint-order: stroke; stroke: var(--panel); stroke-width: 3; stroke-linejoin: round;
+}
+.plan.room-drawing, .plan.room-drawing * { cursor: crosshair; }
+.room-box { fill: none; stroke: var(--low); stroke-width: 5; stroke-dasharray: 8 5; pointer-events: stroke; cursor: move; }
+.room-box.box-selected { fill: transparent; stroke: var(--low); stroke-width: 6; stroke-dasharray: none; pointer-events: all; }
+.room-draft-box { fill: color-mix(in srgb, var(--low) 20%, transparent); stroke: var(--low); stroke-width: 3; }
+.box-dimensions { font-weight: 650; }
+#box-details { margin-top: 8px; }
+.box-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .link-line, .n-label { pointer-events: none; }
 .link-line { stroke-linecap: round; }
 .excluded-link {
@@ -220,7 +239,7 @@ th { color: var(--muted); font-weight: 500; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 
 @media (max-width: 480px) {
-  .top, .floors, .layout { padding-left: 10px; padding-right: 10px; }
+  .top, .floors, .floor-controls, .layout { padding-left: 10px; padding-right: 10px; }
   .house { flex: 1 0 100%; order: 1; }
   .card { padding: 12px; }
   .conf { width: 36px; }
