@@ -36,6 +36,7 @@ class Zone(BaseModel):
     y: float
     width: float
     depth: float
+    allow_lying: bool = False   # couch/bed: lying down here never counts as a fall
 
     def contains(self, x: float, y: float) -> bool:
         return self.x <= x <= self.x + self.width and self.y <= y <= self.y + self.depth
@@ -174,10 +175,16 @@ class Detection(BaseModel):
     person_sigma: float = 0.5         # Width in meters of a person's influence on a link (CLEAN)
     link_ellipse_width: float = 0.35  # Width in meters of the sensitive region around a link
     regularization: float = 3.0
-    low_link_max_height: float = 0.8  # Maximum average height for a low link
-    high_link_min_height: float = 1.2 # Minimum average height for a high link
+    low_link_max_height: float = 0.75  # link height at the person below this = "low" band
+    high_link_min_height: float = 1.35 # link height at the person above this = "high" band
     baseline_adapt_s: float = 900.0   # Slow adjustment of the empty-room baseline
     knn_k: int = 5
+    fall_detection: bool = False           # experimental: see README before enabling
+    fall_confirm_s: float = 30.0           # still lying this long after a sudden drop = possible fall
+    fall_max_transition_s: float = 2.5     # upright -> lying faster than this is "sudden"
+    fall_min_sitting_s: float = 1.5        # a sitting phase this long means lying down on purpose
+    fall_min_burst: float = 2.5            # local motion before the drop (the person was moving)
+    fall_min_down_share: float = 0.85      # share of the confirmation time the person must be down
     breathing_window_s: float = 40.0       # history used for the breathing spectrum
     breathing_min_confidence: float = 0.4  # below this no breathing rate is reported
     breathing_interval_s: float = 1.0      # how often breathing is (re)estimated

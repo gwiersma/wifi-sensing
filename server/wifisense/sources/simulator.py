@@ -26,7 +26,11 @@ NULL_SUB = {0, 1, 2, 3, 4, 5, 32, 59, 60, 61, 62, 63}
 
 # Vertical body extent in meters and motion activity for each posture
 BODY = {"walking": (0.0, 1.8, 1.0), "standing": (0.0, 1.8, 0.25),
-        "sitting": (0.0, 1.25, 0.15), "lying": (0.3, 0.75, 0.06)}
+        "sitting": (0.0, 1.25, 0.15), "lying": (0.3, 0.75, 0.06),
+        # a fall: about a second of violent motion, then lying on the floor
+        "falling": (0.0, 1.0, 3.0), "fallen": (0.0, 0.4, 0.06)}
+# what the detector is expected to call each simulated state
+TRUTH_POSTURE = {"falling": "lying", "fallen": "lying"}
 
 NODE_LAYOUT = [
     # Alternate low nodes at outlet height and high nodes at shelf or cabinet height.
@@ -78,6 +82,19 @@ class SimPerson:
     present: bool = True
     phase: np.ndarray = field(default_factory=lambda: np.zeros(N_SUB))
     breathing_bpm: float = 15.0   # breathing rate while not walking
+    next_posture: str | None = None   # posture after a transition (e.g. sitting -> lying)
+    transition_until: float = 0.0
+    fall_time: float | None = None
+
+    @property
+    def truth_posture(self) -> str:
+        return TRUTH_POSTURE.get(self.posture, self.posture)
+
+    def fall(self, now: float) -> None:
+        """Simulate a fall: ~0.8 s of violent motion, then lying still on the floor."""
+        self.present, self.target, self.until = True, None, 1e12
+        self.posture, self.next_posture, self.transition_until = "falling", "fallen", now + 0.8
+        self.fall_time = now
 
     def step(self, dt: float, now: float, w: float, d: float) -> None:
         r = self.rng
@@ -86,6 +103,8 @@ class SimPerson:
                 self.present, self.x, self.y = True, 0.3, d / 2  # Enter through the door.
                 self._new_target(now, w, d)
             return
+        if self.next_posture and now >= self.transition_until:
+            self.posture, self.next_posture = self.next_posture, None
         if self.posture == "walking" and self.target:
             tx, ty = self.target
             dx, dy = tx - self.x, ty - self.y
@@ -96,12 +115,16 @@ class SimPerson:
                     return
                 self.posture = r.choice(["standing", "sitting", "sitting", "lying"])
                 self.until = now + r.uniform(15, 45)
+                if self.posture == "lying":
+                    # people lie down slowly: sit first, then lie down
+                    self.posture, self.next_posture = "sitting", "lying"
+                    self.transition_until = now + r.uniform(3, 6)
                 self.target = None
             else:
                 v = 0.8
                 self.x += dx / dist * min(v * dt, dist)
                 self.y += dy / dist * min(v * dt, dist)
-        elif now > self.until:
+        elif now > self.until and self.next_posture is None:
             self._new_target(now, w, d)
         self.phase += r.normal(0, BODY[self.posture][2] * 0.8, N_SUB) * dt * 10
 
@@ -172,7 +195,7 @@ class Simulator:
             act = BODY[p.posture][2]
             pattern = np.sin(k * 0.21 + p.x * 3.1 + p.y * 2.3 + (p.id * 1.7))
             amp *= 1 + 0.22 * infl * pattern + 0.35 * infl * act * np.sin(p.phase)
-            if p.posture != "walking":
+            if p.posture not in ("walking", "falling"):
                 # Chest motion (~5 mm) changes path lengths slightly; each subcarrier
                 # sees it with its own sign and strength.
                 breath = np.sin(2 * np.pi * p.breathing_bpm / 60.0 * now + p.id)
@@ -200,8 +223,10 @@ class Simulator:
                         s = parse_packet(self.sample(a, b, persons, now), now)
                         if s:
                             self.sink(s)
-            self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.posture,
-                                  "breathing_bpm": None if p.posture == "walking" else round(p.breathing_bpm, 1)}
+            self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.truth_posture,
+                                  "fallen": p.fall_time is not None,
+                                  "breathing_bpm": None if p.posture in ("walking", "falling")
+                                  else round(p.breathing_bpm, 1)}
                                  for p in persons if p.present])
 
     async def run(self) -> None:
