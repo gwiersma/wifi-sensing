@@ -31,7 +31,10 @@ def main() -> None:
         if target not in TARGETS:
             raise ValueError(f"Unsupported target {target!r}")
         images = {}
-        for part in ("bootloader", "partition-table", "app"):
+        parts = ["bootloader", "partition-table", "app"]
+        if "otadata" in flash:
+            parts.append("otadata")
+        for part in parts:
             entry = flash[part]
             data = (args.build / entry["file"]).read_bytes()
             images[part] = {"address": int(entry["offset"], 0), "data": base64.b64encode(data).decode("ascii")}
