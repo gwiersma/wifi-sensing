@@ -19,7 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
-POSTURES = ["lopend", "staand", "zittend", "liggend"]
+POSTURES = ["walking", "standing", "sitting", "lying"]
+LEGACY_LABELS = {"lopend": "walking", "staand": "standing", "zittend": "sitting", "liggend": "lying"}
 
 
 @dataclass
@@ -47,19 +48,19 @@ class PostureFeatures:
 def heuristic(f: PostureFeatures) -> tuple[str, float]:
     moving = f.speed > 0.35 or (f.motion > 3.0 and f.motion > 1.5 * f.static)
     if moving:
-        return "lopend", min(0.9, 0.5 + f.speed)
+        return "walking", min(0.9, 0.5 + f.speed)
     if f.has_height and (f.low + f.high) > 0.5:
         r = f.high_ratio
         if r > 0.42:
-            return "staand", 0.5 + min(0.4, (r - 0.42))
+            return "standing", 0.5 + min(0.4, (r - 0.42))
         if r > 0.18:
-            return "zittend", 0.55
-        return "liggend", 0.5 + min(0.4, (0.18 - r) * 2)
+            return "sitting", 0.55
+        return "lying", 0.5 + min(0.4, (0.18 - r) * 2)
     # geen hoogte-informatie: kleine bewegingen (gebaren, ademhaling) bij
     # weinig verplaatsing duiden meestal op zitten
     if f.motion > 1.5:
-        return "staand", 0.35
-    return "zittend", 0.35
+        return "standing", 0.35
+    return "sitting", 0.35
 
 
 class PostureModel:
@@ -78,7 +79,9 @@ class PostureModel:
         if self.path.exists():
             try:
                 data = json.loads(self.path.read_text())
-                self.samples = [(s["label"], s["x"]) for s in data.get("samples", [])]
+                # oudere versies sloegen Nederlandse labels op
+                self.samples = [(LEGACY_LABELS.get(s["label"], s["label"]), s["x"])
+                                for s in data.get("samples", [])]
             except (ValueError, KeyError):
                 self.samples = []
         self._fit()

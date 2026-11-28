@@ -51,7 +51,7 @@ def test_single_room_compat_and_floors():
         "nodes": [{"id": "a", "mac": "AA-BB-CC-00-00-01", "x": 0, "y": 0}],
     })
     assert len(cfg.rooms) == 1 and cfg.rooms[0].nodes[0].mac == "aa:bb:cc:00:00:01"
-    assert cfg.floors[0].name == "Begane grond"
+    assert cfg.floors[0].name == "Ground floor"
 
 
 def test_multi_floor_and_shared_node():
@@ -213,11 +213,11 @@ def test_room_crud_and_activity(house, tmp_path):
     # activiteitskaart vult zich en stelt een zitplek voor
     rt = eng.rooms["woonkamer"]
     for _ in range(200):
-        rt.activity.add(1.5, 3.0, "zittend", 1.0)
+        rt.activity.add(1.5, 3.0, "sitting", 1.0)
     act = client.get("/api/rooms/woonkamer/activity").json()
     assert act["nx"] > 0 and max(act["total"]) == 255
     sug = act["suggestions"][0]
-    assert sug["posture"] == "zittend" and sug["x"] <= 1.5 <= sug["x"] + sug["width"]
+    assert sug["posture"] == "sitting" and sug["x"] <= 1.5 <= sug["x"] + sug["width"]
     assert client.delete("/api/rooms/woonkamer/activity").status_code == 200
     assert client.get("/api/rooms/woonkamer/activity").json()["suggestions"] == []
 
@@ -242,7 +242,7 @@ def test_mqtt_removes_deleted_room_entities(house):
 
 
 # ---------------------------------------------------------------- privacy
-def _freeze(p, x, y, posture="staand"):
+def _freeze(p, x, y, posture="standing"):
     p.present, p.x, p.y, p.posture, p.target, p.until = True, x, y, posture, None, 1e12
 
 
@@ -361,3 +361,27 @@ def test_floor_crud(house):
     c.post("/api/floors", json={"name": "Zolder"})
     eng.upsert_room({"width": 5.5}, "woonkamer")
     assert "Zolder" in [f.name for f in cfg.floors]
+
+
+def test_language_and_legacy_posture_labels(house, tmp_path):
+    import json as _j
+    from wifisense.mqtt_ha import HomeAssistantMqtt
+    from wifisense.posture import PostureModel
+    cfg, eng, sim, t0 = house
+    published = {}
+
+    class FakeClient:
+        def publish(self, topic, payload=None, retain=False):
+            published[topic] = payload
+
+    for lang, word in (("en", "Presence"), ("nl", "Aanwezigheid")):
+        cfg.language = lang
+        ha = HomeAssistantMqtt(cfg, lambda *a: None)
+        ha.client, ha.connected = FakeClient(), True
+        ha._publish_discovery()
+        payload = _j.loads(next(v for k, v in published.items() if k.endswith("/woonkamer_presence/config")))
+        assert payload["name"] == word and payload["unique_id"].endswith("woonkamer_presence")
+    # oude Nederlandse trainingslabels worden gemigreerd
+    f = tmp_path / "samples.json"
+    f.write_text(_j.dumps({"samples": [{"label": "zittend", "x": [0] * 7}, {"label": "staand", "x": [1] * 7}]}))
+    assert PostureModel(f).counts() == {"sitting": 1, "standing": 1}

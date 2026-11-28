@@ -22,6 +22,7 @@ from typing import Callable
 import paho.mqtt.client as mqtt
 
 from .config import Config, Room, slug
+from .i18n import t
 from .posture import POSTURES
 
 log = logging.getLogger(__name__)
@@ -29,8 +30,8 @@ log = logging.getLogger(__name__)
 FLOOR_ICONS = {-1: "mdi:home-floor-negative-1", 0: "mdi:home-floor-0", 1: "mdi:home-floor-1",
                2: "mdi:home-floor-2", 3: "mdi:home-floor-3"}
 
-POSTURE_ICONS = {"lopend": "mdi:walk", "staand": "mdi:human-male", "zittend": "mdi:seat",
-                 "liggend": "mdi:bed"}
+POSTURE_ICONS = {"walking": "mdi:walk", "standing": "mdi:human-male", "sitting": "mdi:seat",
+                 "lying": "mdi:bed"}
 
 
 class HomeAssistantMqtt:
@@ -49,6 +50,9 @@ class HomeAssistantMqtt:
         self.client.on_disconnect = self._on_disconnect
         self.connected = False
         self._topics: set[str] = set()      # gepubliceerde discovery-topics
+
+    def T(self, key: str, **kw) -> str:
+        return t(self.full.language, key, **kw)
 
     def start(self) -> None:
         self.client.connect_async(self.cfg.host, int(self.cfg.port), keepalive=30)
@@ -95,26 +99,26 @@ class HomeAssistantMqtt:
         house = self._house_device()
         st = f"{self.base}/state"
         self._entity("binary_sensor", "presence", house, {
-            "name": "Iemand thuis", "device_class": "occupancy", "state_topic": st,
+            "name": self.T("someone_home"), "device_class": "occupancy", "state_topic": st,
             "value_template": "{{ 'ON' if value_json.presence else 'OFF' }}"})
         self._entity("sensor", "person_count", house, {
-            "name": "Personen totaal", "state_topic": st, "state_class": "measurement",
-            "icon": "mdi:account-group", "unit_of_measurement": "personen",
+            "name": self.T("people_total"), "state_topic": st, "state_class": "measurement",
+            "icon": "mdi:account-group", "unit_of_measurement": self.T("unit_people"),
             "value_template": "{{ value_json.count }}"})
         for p in POSTURES:
             self._entity("sensor", f"posture_{p}", house, {
-                "name": f"Personen {p}", "state_topic": st, "state_class": "measurement",
+                "name": self.T("people_posture", posture=self.T(f"posture.{p}")), "state_topic": st, "state_class": "measurement",
                 "icon": POSTURE_ICONS[p], "value_template": f"{{{{ value_json.postures.{p} }}}}"})
         for f in self.full.floors:
             self._entity("binary_sensor", f"floor_{f.id}_presence", house, {
-                "name": f"{f.name} bezet", "device_class": "occupancy", "state_topic": st,
+                "name": self.T("floor_occupied", floor=f.name), "device_class": "occupancy", "state_topic": st,
                 "value_template": f"{{{{ 'ON' if value_json.floors['{f.id}'].presence else 'OFF' }}}}"})
             self._entity("sensor", f"floor_{f.id}_count", house, {
-                "name": f"{f.name} personen", "state_topic": st, "state_class": "measurement",
+                "name": self.T("floor_people", floor=f.name), "state_topic": st, "state_class": "measurement",
                 "icon": FLOOR_ICONS.get(f.level, "mdi:stairs"),
                 "value_template": f"{{{{ value_json.floors['{f.id}'].count }}}}"})
         self._entity("button", "calibrate", house, {
-            "name": "Kalibreer alle ruimtes", "icon": "mdi:tune",
+            "name": self.T("calibrate_all"), "icon": "mdi:tune",
             "command_topic": f"{self.base}/cmd/calibrate", "payload_press": "30"})
 
         for room in self.full.rooms:
@@ -125,38 +129,38 @@ class HomeAssistantMqtt:
         st = f"{self.base}/room/{room.id}/state"
         k = room.id
         self._entity("binary_sensor", f"{k}_presence", dev, {
-            "name": "Aanwezigheid", "device_class": "occupancy", "state_topic": st,
+            "name": self.T("presence"), "device_class": "occupancy", "state_topic": st,
             "value_template": "{{ 'ON' if value_json.presence else 'OFF' }}"})
         self._entity("binary_sensor", f"{k}_motion", dev, {
-            "name": "Beweging", "device_class": "motion", "state_topic": st,
+            "name": self.T("motion"), "device_class": "motion", "state_topic": st,
             "value_template": "{{ 'ON' if value_json.motion_level > 1.5 else 'OFF' }}"})
         self._entity("sensor", f"{k}_person_count", dev, {
-            "name": "Aantal personen", "state_topic": st, "state_class": "measurement",
-            "icon": "mdi:account-group", "unit_of_measurement": "personen",
+            "name": self.T("people_count"), "state_topic": st, "state_class": "measurement",
+            "icon": "mdi:account-group", "unit_of_measurement": self.T("unit_people"),
             "value_template": "{{ value_json.count }}"})
         self._entity("sensor", f"{k}_motion_level", dev, {
-            "name": "Bewegingsniveau", "state_topic": st, "state_class": "measurement",
+            "name": self.T("motion_level"), "state_topic": st, "state_class": "measurement",
             "icon": "mdi:motion-sensor", "entity_category": "diagnostic",
             "value_template": "{{ value_json.motion_level }}"})
         self._entity("sensor", f"{k}_persons", dev, {
-            "name": "Houdingen", "state_topic": st, "icon": "mdi:human-greeting",
-            "value_template": "{{ value_json.persons | map(attribute='posture') | join(', ') or 'niemand' }}",
+            "name": self.T("postures"), "state_topic": st, "icon": "mdi:human-greeting",
+            "value_template": "{{ value_json.persons | map(attribute='posture') | join(', ') or '" + self.T("nobody") + "' }}",
             "json_attributes_topic": st,
             "json_attributes_template": "{{ {'persons': value_json.persons} | tojson }}"})
         for p in POSTURES:
             self._entity("sensor", f"{k}_posture_{p}", dev, {
-                "name": f"Personen {p}", "state_topic": st, "state_class": "measurement",
+                "name": self.T("people_posture", posture=self.T(f"posture.{p}")), "state_topic": st, "state_class": "measurement",
                 "icon": POSTURE_ICONS[p], "value_template": f"{{{{ value_json.postures.{p} }}}}"})
         for z in room.zones:
             zs = slug(z.name)
             self._entity("binary_sensor", f"{k}_zone_{zs}", dev, {
-                "name": f"{z.name} bezet", "device_class": "occupancy", "state_topic": st,
+                "name": self.T("zone_occupied", zone=z.name), "device_class": "occupancy", "state_topic": st,
                 "value_template": f"{{{{ 'ON' if value_json.zones['{z.name}'].occupied else 'OFF' }}}}"})
             self._entity("sensor", f"{k}_zone_{zs}_count", dev, {
-                "name": f"{z.name} personen", "state_topic": st, "state_class": "measurement",
+                "name": self.T("zone_people", zone=z.name), "state_topic": st, "state_class": "measurement",
                 "value_template": f"{{{{ value_json.zones['{z.name}'].count }}}}"})
         self._entity("button", f"{k}_calibrate", dev, {
-            "name": "Kalibreer lege ruimte", "icon": "mdi:tune", "entity_category": "config",
+            "name": self.T("calibrate_room"), "icon": "mdi:tune", "entity_category": "config",
             "command_topic": f"{self.base}/room/{room.id}/cmd/calibrate", "payload_press": "30"})
 
     # ------------------------------------------------------------ callbacks
