@@ -1,0 +1,76 @@
+blueprint:
+  name: WiFi Sensing away mode and recalibration
+  description: Run away or return actions and send household state to WiFi Sensing for empty-room recalibration.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    household:
+      name: Household presence or alarm
+      selector:
+        entity:
+          filter:
+            - domain: [person, group, binary_sensor, alarm_control_panel]
+    away_state:
+      name: State that means everyone is away
+      description: Use not_home for a person group or armed_away for an alarm.
+      default: not_home
+      selector:
+        text:
+    sensing_presence:
+      name: WiFi Sensing house presence sensor
+      description: Used to resend the household state when WiFi Sensing comes online.
+      selector:
+        entity:
+          filter:
+            - integration: mqtt
+              domain: binary_sensor
+              device_class: occupancy
+              device:
+                manufacturer: wifisense
+    topic:
+      name: WiFi Sensing MQTT away topic
+      default: wifisense/cmd/away
+      selector:
+        text:
+    away_actions:
+      name: Away actions
+      default: []
+      selector:
+        action:
+    home_actions:
+      name: Return actions
+      default: []
+      selector:
+        action:
+
+variables:
+  household_entity: !input household
+  configured_away_state: !input away_state
+  current: "{{ states(household_entity) }}"
+  away: "{{ current not in ['unknown', 'unavailable'] and current == configured_away_state }}"
+triggers:
+  - trigger: state
+    entity_id: !input household
+    to: null
+    id: household
+  - trigger: homeassistant
+    event: start
+  - trigger: state
+    entity_id: !input sensing_presence
+    from: ["unknown", "unavailable"]
+    to: ["on", "off"]
+actions:
+  - action: mqtt.publish
+    data:
+      topic: !input topic
+      payload: "{{ 'on' if away else 'off' }}"
+      retain: true
+  - condition: trigger
+    id: household
+  - choose:
+      - conditions: "{{ away }}"
+        sequence: !input away_actions
+      - conditions: "{{ current not in ['unknown', 'unavailable'] }}"
+        sequence: !input home_actions
+mode: restart
