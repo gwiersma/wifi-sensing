@@ -1,0 +1,63 @@
+name: CI
+
+"on":
+  push:
+  pull_request:
+  workflow_call:
+    inputs:
+      firmware-only:
+        description: Build firmware for release assets
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    if: ${{ !inputs.firmware-only }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e 'server[test]'
+      - run: pytest -q
+        working-directory: server
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          for file in server/wifisense/static/*.{js,mjs}; do
+            node --check "$file"
+          done
+
+  firmware:
+    name: Firmware (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.4.1
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32, esp32s3, esp32c3, esp32c6]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build firmware
+        working-directory: firmware
+        shell: bash
+        env:
+          IDF_TARGET_NAME: ${{ matrix.target }}
+        run: |
+          source "$IDF_PATH/export.sh"
+          idf.py set-target "$IDF_TARGET_NAME" build
+          python3 web_bundle.py build build/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.target }}
+          path: |
+            firmware/build/**/*.bin
+            firmware/build/web/*.json
+          if-no-files-found: error
