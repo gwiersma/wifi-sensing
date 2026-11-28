@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import numpy as np
 
+from .i18n import t
 from .posture import POSTURES
 
 # halfwaardetijd van de kaart: oude activiteit telt langzaam minder
 HALF_LIFE_S = 7 * 24 * 3600
-ZONE_NAMES = {"zittend": "Zitplek", "liggend": "Ligplek", "staand": "Staplek", "lopend": "Looproute"}
 
 
 class ActivityMap:
@@ -58,9 +58,9 @@ class ActivityMap:
             out[k] = np.round(v / vmax * 255).astype(int).ravel().tolist()
         return out
 
-    def suggest_zones(self, min_area: float = 0.4, level: float = 0.35) -> list[dict]:
+    def suggest_zones(self, min_area: float = 0.4, level: float = 0.35, lang: str = "en") -> list[dict]:
         """Zoneplekken waar mensen lang verblijven (zitten/liggen/staan), als rechthoeken."""
-        still = self.total(("staand", "zittend", "liggend"))
+        still = self.total(("standing", "sitting", "lying"))
         if still.max() <= 0:
             return []
         mask = still >= level * still.max()
@@ -85,10 +85,10 @@ class ActivityMap:
             y0, y1 = min(js) * ch, (max(js) + 1) * ch
             if (x1 - x0) * (y1 - y0) < min_area:
                 continue
-            weights = {p: float(sum(self.grids[p][j, i] for j, i in cells)) for p in ("staand", "zittend", "liggend")}
+            weights = {p: float(sum(self.grids[p][j, i] for j, i in cells)) for p in ("standing", "sitting", "lying")}
             dominant = max(weights, key=weights.get)
             share = weights[dominant] / max(sum(weights.values()), 1e-9)
-            zones.append({"name": ZONE_NAMES[dominant], "posture": dominant, "confidence": round(share, 2),
+            zones.append({"name": t(lang, f"zone.{dominant}"), "posture": dominant, "confidence": round(share, 2),
                           "x": round(x0, 2), "y": round(y0, 2),
                           "width": round(x1 - x0, 2), "depth": round(y1 - y0, 2),
                           "minutes": round(sum(weights.values()) / 60, 1)})

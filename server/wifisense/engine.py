@@ -35,7 +35,7 @@ class Track:
     vx: float = 0.0
     vy: float = 0.0
     votes: deque = field(default_factory=lambda: deque(maxlen=10))
-    posture: str = "staand"
+    posture: str = "standing"
     confidence: float = 0.0
     method: str = "heuristiek"
     features: dict = field(default_factory=dict)
@@ -497,7 +497,7 @@ class Engine:
 
     def room_activity(self, room_id: str) -> dict:
         rt = self._runtime(room_id)
-        return {**rt.activity.image(), "suggestions": rt.activity.suggest_zones()}
+        return {**rt.activity.image(), "suggestions": rt.activity.suggest_zones(lang=self.cfg.language)}
 
     def reset_activity(self, room_id: str) -> None:
         rt = self._runtime(room_id)

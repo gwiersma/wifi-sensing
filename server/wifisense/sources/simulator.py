@@ -24,8 +24,8 @@ N_SUB = 64
 NULL_SUB = {0, 1, 2, 3, 4, 5, 32, 59, 60, 61, 62, 63}
 
 # verticaal bereik van het lichaam per houding (meter) en bewegingsactiviteit
-BODY = {"lopend": (0.0, 1.8, 1.0), "staand": (0.0, 1.8, 0.25),
-        "zittend": (0.0, 1.25, 0.15), "liggend": (0.3, 0.75, 0.06)}
+BODY = {"walking": (0.0, 1.8, 1.0), "standing": (0.0, 1.8, 0.25),
+        "sitting": (0.0, 1.25, 0.15), "lying": (0.3, 0.75, 0.06)}
 
 NODE_LAYOUT = [
     # lage nodes (stopcontacthoogte) en hoge nodes (plank/kast) om en om
@@ -41,10 +41,10 @@ SIM_MAC_PREFIX = "02:51"
 
 # demo-huis als er geen ruimtes met nodes geconfigureerd zijn
 DEMO_ROOMS = [
-    {"name": "Woonkamer", "floor": "Begane grond", "width": 6.0, "depth": 4.5, "plan_x": 0, "plan_y": 0,
-     "zones": [{"name": "Bank", "x": 0.3, "y": 2.8, "width": 2.5, "depth": 1.4}]},
-    {"name": "Keuken", "floor": "Begane grond", "width": 3.5, "depth": 4.5, "plan_x": 6.0, "plan_y": 0},
-    {"name": "Slaapkamer", "floor": "Eerste verdieping", "width": 4.0, "depth": 3.5, "plan_x": 0, "plan_y": 0,
+    {"name": "Living room", "floor": "Ground floor", "width": 6.0, "depth": 4.5, "plan_x": 0, "plan_y": 0,
+     "zones": [{"name": "Couch", "x": 0.3, "y": 2.8, "width": 2.5, "depth": 1.4}]},
+    {"name": "Kitchen", "floor": "Ground floor", "width": 3.5, "depth": 4.5, "plan_x": 6.0, "plan_y": 0},
+    {"name": "Bedroom", "floor": "First floor", "width": 4.0, "depth": 3.5, "plan_x": 0, "plan_y": 0,
      "zones": [{"name": "Bed", "x": 1.0, "y": 1.0, "width": 2.0, "depth": 1.6}]},
 ]
 
@@ -71,7 +71,7 @@ class SimPerson:
     x: float
     y: float
     rng: np.random.Generator
-    posture: str = "lopend"
+    posture: str = "walking"
     target: tuple[float, float] | None = None
     until: float = 0.0
     present: bool = True
@@ -84,7 +84,7 @@ class SimPerson:
                 self.present, self.x, self.y = True, 0.3, d / 2  # komt binnen door de deur
                 self._new_target(now, w, d)
             return
-        if self.posture == "lopend" and self.target:
+        if self.posture == "walking" and self.target:
             tx, ty = self.target
             dx, dy = tx - self.x, ty - self.y
             dist = np.hypot(dx, dy)
@@ -92,7 +92,7 @@ class SimPerson:
                 if r.random() < 0.12:     # verlaat de kamer
                     self.present, self.until = False, now + r.uniform(10, 30)
                     return
-                self.posture = r.choice(["staand", "zittend", "zittend", "liggend"])
+                self.posture = r.choice(["standing", "sitting", "sitting", "lying"])
                 self.until = now + r.uniform(15, 45)
                 self.target = None
             else:
@@ -104,7 +104,7 @@ class SimPerson:
         self.phase += r.normal(0, BODY[self.posture][2] * 0.8, N_SUB) * dt * 10
 
     def _new_target(self, now, w, d):
-        self.posture = "lopend"
+        self.posture = "walking"
         self.target = (self.rng.uniform(0.5, w - 0.5), self.rng.uniform(0.5, d - 0.5))
 
 

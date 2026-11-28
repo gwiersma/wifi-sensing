@@ -59,9 +59,9 @@ class Room(BaseModel):
     én ontvanger in die ruimte staan. Een node mag in meerdere ruimtes staan
     (bijv. op een gedeelde muur), met per ruimte eigen coördinaten."""
 
-    name: str = "Woonkamer"
+    name: str = "Living room"
     id: str = ""
-    floor: str = "Begane grond"
+    floor: str = "Ground floor"
     plan_x: float = 0.0       # positie van de linkerbovenhoek op de plattegrond van de verdieping
     plan_y: float = 0.0
     width: float = 5.0        # meter (x)
@@ -205,6 +205,7 @@ class Config(BaseModel):
     mqtt: Mqtt = Mqtt()
     web: Web = Web()
     data_dir: str = "/data"
+    language: Literal["en", "nl"] = "en"   # taal van Home Assistant-entiteiten en zone-voorstellen
     _rooms_configured: bool = PrivateAttr(default=False)
 
     @property
@@ -238,7 +239,7 @@ class Config(BaseModel):
         for r in self.rooms:
             if r.floor not in known:
                 used = {f.level for f in self.floors}
-                level = 0 if r.floor.lower() == "begane grond" and 0 not in used else \
+                level = 0 if r.floor.lower() in ("ground floor", "begane grond") and 0 not in used else \
                     max(used | {-1}) + 1
                 self.floors.append(Floor(name=r.floor, level=level))
                 known.add(r.floor)
@@ -280,6 +281,8 @@ def _apply_env(cfg: dict) -> dict:
             mqtt["enabled"] = True
     if env.get("WIFISENSE_SIMULATOR", "").lower() in ("1", "true", "yes"):
         cfg.setdefault("sources", {}).setdefault("simulator", {})["enabled"] = True
+    if env.get("WIFISENSE_LANGUAGE"):
+        cfg["language"] = env["WIFISENSE_LANGUAGE"]
     if env.get("WIFISENSE_DATA_DIR"):
         cfg["data_dir"] = env["WIFISENSE_DATA_DIR"]
     return cfg
