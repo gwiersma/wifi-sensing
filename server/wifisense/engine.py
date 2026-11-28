@@ -555,7 +555,7 @@ class Engine:
             link.add(s)
             self.node_seen[s.rx] = s.t
             if not s.from_ap:
-                self.node_seen.setdefault(s.tx, s.t)
+                self.node_seen[s.tx] = s.t
 
     # ------------------------------------------------------------ commands
     def _room_macs(self, room_id: str | None) -> set[str] | None:
@@ -680,6 +680,7 @@ class Engine:
                 "tx": tx, "rx": rx, "tx_name": names.get(tx, tx), "rx_name": names.get(rx, rx),
                 "rooms": link_rooms, "online": now - l.last_t <= self.det.link_timeout_s,
                 "rate": round(l.rate_hz, 1), "subcarriers": l.n_sub,
+                "rssi": round(l.samples[-1][2], 1) if l.samples else None,
                 "calibrated": bool(l.baseline and l.baseline.calibrated),
                 "baseline": l.baseline is not None,
                 "motion": round(sc.motion, 2) if sc else None,
