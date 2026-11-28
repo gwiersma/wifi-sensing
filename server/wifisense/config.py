@@ -197,6 +197,20 @@ class Web(BaseModel):
     port: int = 8080
 
 
+class OTA(BaseModel):
+    enabled: bool = False
+    admin_token: str = Field(default="", repr=False)
+    node_token: str = Field(default="", repr=False)
+
+    @model_validator(mode="after")
+    def _tokens(self):
+        pattern = r"[A-Za-z0-9_-]{32,64}"
+        if self.enabled and (self.admin_token == self.node_token or
+                             not all(re.fullmatch(pattern, value) for value in (self.admin_token, self.node_token))):
+            raise ValueError("OTA requires two different URL-safe tokens of 32–64 characters")
+        return self
+
+
 class Config(BaseModel):
     floors: list[Floor] = Field(default_factory=list)
     rooms: list[Room] = Field(default_factory=list)
@@ -204,6 +218,7 @@ class Config(BaseModel):
     detection: Detection = Detection()
     mqtt: Mqtt = Mqtt()
     web: Web = Web()
+    ota: OTA = OTA()
     data_dir: str = "/data"
     language: Literal["en", "nl"] = "en"   # Language of Home Assistant entities and suggested zones
     _rooms_configured: bool = PrivateAttr(default=False)
@@ -285,6 +300,9 @@ def _apply_env(cfg: dict) -> dict:
         cfg["language"] = env["WIFISENSE_LANGUAGE"]
     if env.get("WIFISENSE_DATA_DIR"):
         cfg["data_dir"] = env["WIFISENSE_DATA_DIR"]
+    for key in ("admin_token", "node_token"):
+        if token := env.get(f"WIFISENSE_OTA_{key.upper()}"):
+            cfg.setdefault("ota", {})[key] = token
     return cfg
 
 

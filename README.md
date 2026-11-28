@@ -98,6 +98,10 @@ it available automatically in a locally built server image, copy it to
 `server/wifisense/static/` before building the image. Use the default
 `partitions.csv` for browser installation.
 
+Current bundles require at least 4 MB of flash for the partition layout.
+The installer can still load a previously built, pre-OTA bundle on a smaller
+board.
+
 #### From the command line
 
 You need [ESP-IDF 5.4](https://docs.espressif.com/projects/esp-idf/), or just
@@ -120,6 +124,42 @@ The serial log shows the node's MAC. New nodes also appear in the web UI under
 **Mesh WiFi or one AP per floor:** ESP-NOW only works between nodes on the
 **same channel**. Lock all nodes of a room to the same AP with *Lock to access
 point (BSSID)*. Send to the server's IP rather than broadcast.
+
+#### Update nodes over the network
+
+Network updates require boards with at least 4 MB flash. Flash each node once
+via USB with the new partition table. In the USB installer's **Advanced
+options**, enter the server's HTTP(S) origin as seen by the ESP32 and the
+OTA node token. Place the node in a room in the dashboard so the server accepts
+its version and progress reports.
+
+Enable OTA in the server configuration and set two different random secrets
+of 32–64 URL-safe characters. The server also reads these tokens from
+`WIFISENSE_OTA_ADMIN_TOKEN` and `WIFISENSE_OTA_NODE_TOKEN`.
+
+```yaml
+ota:
+  enabled: true
+  admin_token: "<administrator token>"
+  node_token: "<node token>"
+```
+
+Open **Nodes → Network firmware updates**, enter the administrator token,
+and upload the WiFi Sensing application image for each chip type
+(`wifisense_node.bin` from the build, or the matching chip's application
+binary from a release). Then queue an update for one node or all eligible
+nodes. The page shows the current firmware version and update progress.
+Uploaded images and queued jobs are held in memory until the server restarts.
+
+Keep the OTA endpoints and nodes on a trusted local network. Prefer HTTPS
+with a certificate trusted by the ESP-IDF certificate bundle. For HTTPS the
+node uses NTP to set its clock after power loss. Plain HTTP exposes the node
+token and update traffic to devices that can inspect or alter the connection.
+Give only the node token to devices and keep the administrator token for the
+web UI. ESP-IDF signed application verification can be enabled for deployments
+that require an additional image authenticity check. The bootloader retains
+the previous image, and firmware confirms the new slot after Wi-Fi and sensing
+initialize. If Wi-Fi never connects, the firmware requests rollback.
 
 ### 3. Run the server
 

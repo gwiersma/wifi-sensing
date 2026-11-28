@@ -8,6 +8,11 @@
 
 language: en            # en | nl - Home Assistant entity names and zone suggestions
 
+ota:
+  enabled: false
+  # Set different admin_token and node_token strings, or pass
+  # WIFISENSE_OTA_ADMIN_TOKEN and WIFISENSE_OTA_NODE_TOKEN to the server.
+
 floors:
   - name: Ground floor
     level: 0

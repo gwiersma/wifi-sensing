@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .engine import Engine
+from .ota import router as ota_router
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -91,6 +92,7 @@ class Hub:
 def create_app(engine: Engine, hub: Hub) -> FastAPI:
     app = FastAPI(title="wifisense", docs_url="/api/docs")
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.include_router(ota_router(engine))
 
     @app.get("/")
     async def index():
@@ -99,6 +101,10 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
     @app.get("/flash", include_in_schema=False)
     async def flash_installer():
         return FileResponse(STATIC / "flash.html")
+
+    @app.get("/ota", include_in_schema=False)
+    async def ota_page():
+        return FileResponse(STATIC / "ota.html")
 
     @app.get("/api/state")
     async def state():
