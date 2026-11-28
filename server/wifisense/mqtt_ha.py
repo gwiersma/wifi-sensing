@@ -10,6 +10,7 @@ MQTT topics
   <base>/state                       House and per-floor totals
   <base>/room/<room_id>/state        State for one room
   <base>/cmd/calibrate               Duration in seconds for all rooms
+  <base>/cmd/away                    Household away state, on/off
   <base>/room/<room_id>/cmd/calibrate
 """
 from __future__ import annotations
@@ -223,6 +224,9 @@ class HomeAssistantMqtt:
         self._entity("button", f"{k}_calibrate", dev, {
             "name": self.T("calibrate_room"), "icon": "mdi:tune", "entity_category": "config",
             "command_topic": f"{self.base}/room/{room.id}/cmd/calibrate", "payload_press": "30"})
+        self._entity("sensor", f"{k}_last_calibration", dev, {
+            "name": self.T("last_calibration"), "state_topic": st, "device_class": "timestamp",
+            "entity_category": "diagnostic", "value_template": "{{ value_json.last_calibration }}"})
         self._radar_discovery(room, dev, st)
 
     def _radar_discovery(self, room: Room, dev: dict, st: str) -> None:
@@ -290,6 +294,7 @@ class HomeAssistantMqtt:
                 "breathing_bpm": r.get("breathing_bpm"),
                 "possible_fall": r.get("possible_fall", False), "fall": r.get("fall"),
                 "floor": r["floor"], "postures": r["posture_counts"],
+                "last_calibration": r["last_calibration"],
                 "persons": [{k: p[k] for k in ("id", "x", "y", "posture", "confidence")} for p in r["persons"]],
                 "zones": {z["name"]: {"count": z["count"], "occupied": z["occupied"]} for z in r["zones"]},
             }

@@ -274,6 +274,11 @@ class Detection(BaseModel):
     breathing_interval_s: float = 1.0      # how often breathing is (re)estimated
 
 
+class Calibration(BaseModel):
+    auto_after_s: float = Field(default=600, ge=0)
+    auto_interval_h: float = Field(default=24, gt=0)
+
+
 class Mqtt(BaseModel):
     enabled: bool = False
     host: str = "localhost"
@@ -310,6 +315,7 @@ class Config(BaseModel):
     rooms: list[Room] = Field(default_factory=list)
     sources: Sources = Sources()
     detection: Detection = Detection()
+    calibration: Calibration = Calibration()
     mqtt: Mqtt = Mqtt()
     web: Web = Web()
     ota: OTA = OTA()

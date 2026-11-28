@@ -197,6 +197,32 @@ recent readings on those links. A shared node appears on its first configured
 room device. The house device lists offline node IDs in the **Nodes offline**
 sensor's attributes.
 
+### Automatic recalibration while away
+
+Publish `on` to `wifisense/cmd/away` when everyone leaves and `off` when someone
+returns. Substitute your configured MQTT base topic if it differs. The server
+waits for every room to report no presence with live sensing data for
+`calibration.auto_after_s` seconds (default 600) and starts a 30-second
+calibration at most once per `calibration.auto_interval_h` hours (default 24).
+It discards the new samples if presence returns or a room loses coverage.
+Each room device reports its last successful calibration time.
+
+```yaml
+alias: Report household away state to WiFi Sensing
+triggers:
+  - trigger: state
+    entity_id: group.family
+    to: null
+  - trigger: homeassistant
+    event: start
+actions:
+  - action: mqtt.publish
+    data:
+      topic: wifisense/cmd/away
+      payload: "{{ 'on' if is_state('group.family', 'not_home') else 'off' }}"
+      retain: true
+```
+
 ## Privacy: don't monitor your neighbours
 
 WiFi goes through walls, so the system is built to stay inside your home.

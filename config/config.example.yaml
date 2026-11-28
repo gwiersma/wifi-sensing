@@ -13,6 +13,10 @@ ota:
   # Set different admin_token and node_token strings, or pass
   # WIFISENSE_OTA_ADMIN_TOKEN and WIFISENSE_OTA_NODE_TOKEN to the server.
 
+calibration:
+  auto_after_s: 600      # Continuous vacancy while an MQTT away signal is active.
+  auto_interval_h: 24    # Minimum time between automatic attempts, including aborted attempts.
+
 floors:
   - name: Ground floor
     level: 0
