@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import defaultdict
+from statistics import median
 from typing import Callable
 
 import paho.mqtt.client as mqtt
@@ -122,6 +124,51 @@ class HomeAssistantMqtt:
 
         for room in self.full.rooms:
             self._room_discovery(room)
+        self._entity("sensor", "nodes_offline", house, {
+            "name": self.T("nodes_offline"), "state_topic": st, "entity_category": "diagnostic",
+            "value_template": "{{ value_json.nodes_offline | length }}",
+            "json_attributes_topic": st,
+            "json_attributes_template": "{{ {'nodes': value_json.nodes_offline} | tojson }}"})
+        for mac, (room, node) in self._placed_nodes().items():
+            dev = self._room_device(room)
+            key = f"node_{slug(mac)}"
+            data = f"value_json.nodes[{json.dumps(mac)}]"
+            common = {"state_topic": st, "entity_category": "diagnostic"}
+            self._entity("binary_sensor", f"{key}_online", dev, {
+                **common, "name": self.T("node_online", node=node.id), "device_class": "connectivity",
+                "value_template": f"{{{{ 'ON' if {data}.online else 'OFF' }}}}"})
+            self._entity("sensor", f"{key}_packet_rate", dev, {
+                **common, "name": self.T("node_packet_rate", node=node.id), "unit_of_measurement": "Hz",
+                "state_class": "measurement", "value_template": f"{{{{ {data}.rate }}}}"})
+            self._entity("sensor", f"{key}_rssi", dev, {
+                **common, "name": self.T("node_rssi", node=node.id), "device_class": "signal_strength",
+                "unit_of_measurement": "dBm", "state_class": "measurement",
+                "value_template": f"{{{{ {data}.rssi }}}}"})
+
+    def _placed_nodes(self) -> dict:
+        # A node placed in multiple rooms belongs to the first room's HA device.
+        return {node.mac: (room, node) for room in reversed(self.full.rooms) for node in room.nodes}
+
+    def _node_health(self, state: dict) -> tuple[dict, list[str]]:
+        incident = defaultdict(list)
+        placed = self._placed_nodes()
+        for link in state["links"]:
+            if link["online"]:
+                for mac in {link["tx"], link["rx"]} & placed.keys():
+                    incident[mac].append(link)
+        health, offline = {}, []
+        for mac, (_, node) in placed.items():
+            online = state["online"].get(mac, False)
+            if not online:
+                offline.append(node.id)
+            links = incident[mac]
+            rssis = [link["rssi"] for link in links if link["rssi"] is not None]
+            health[mac] = {
+                "online": online,
+                "rate": round(sum(link["rate"] for link in links), 1),
+                "rssi": round(median(rssis), 1) if rssis else None,
+            }
+        return health, sorted(offline)
 
     def _room_discovery(self, room: Room) -> None:
         dev = self._room_device(room)
@@ -195,10 +242,12 @@ class HomeAssistantMqtt:
     def publish(self, state: dict) -> None:
         if not self.connected:
             return
+        nodes, offline = self._node_health(state)
         house = {
             "presence": state["presence"], "count": state["count"], "postures": state["posture_counts"],
             "floors": {f["id"]: {"presence": f["presence"], "count": f["count"]} for f in state["floors"]},
             "rooms": {r["id"]: {"presence": r["presence"], "count": r["count"]} for r in state["rooms"]},
+            "nodes": nodes, "nodes_offline": offline,
         }
         self.client.publish(f"{self.base}/state", json.dumps(house))
         for r in state["rooms"]:
