@@ -301,3 +301,63 @@ def test_layout_warnings(house):
     w = next(r for r in eng.state["rooms"] if r["id"] == "woonkamer")["warnings"]
     assert any("buiten de ruimte" in m for m in w)
     assert any("gedeelde muur" in m for m in w)
+
+
+# ------------------------------------------------- vorm & verdiepingen
+def test_l_shaped_room_from_boxes(house):
+    from fastapi.testclient import TestClient
+    from wifisense.web import Hub, create_app
+    cfg, eng, sim, t0 = house
+    c = TestClient(create_app(eng, Hub()))
+    # L-vorm op de plattegrond: 6x3 bovenaan + 3x3 linksonder, begint op (10, 2)
+    r = c.post("/api/rooms/from-boxes", json={"name": "Hal", "floor": "Begane grond", "boxes": [
+        {"x": 10, "y": 2, "width": 6, "depth": 3}, {"x": 10, "y": 5, "width": 3, "depth": 3}]})
+    assert r.status_code == 200, r.text
+    room = r.json()
+    assert (room["plan_x"], room["plan_y"], room["width"], room["depth"]) == (10, 2, 6, 6)
+    hal = cfg.room("hal")
+    assert hal.contains(1, 1) and hal.contains(1, 5) and not hal.contains(5, 5)   # de 'inham'
+    # één rechthoek die alles dekt = gewone rechthoekige ruimte (geen areas)
+    r = c.put("/api/rooms/hal/shape", json={"boxes": [{"x": 10, "y": 2, "width": 6, "depth": 6}]})
+    assert r.json()["areas"] == []
+
+
+def test_shape_change_keeps_nodes_in_place(house):
+    cfg, eng, sim, t0 = house
+    room = cfg.room("woonkamer")
+    n0 = room.nodes[0]
+    abs_before = (room.plan_x + n0.x, room.plan_y + n0.y)
+    # ruimte naar links/boven uitbreiden: oorsprong verschuift, nodes moeten mee
+    eng.set_room_shape("woonkamer", [{"x": room.plan_x - 1, "y": room.plan_y - 1,
+                                      "width": room.width + 1, "depth": room.depth + 1}])
+    room = cfg.room("woonkamer")
+    n0 = room.nodes[0]
+    assert (room.plan_x + n0.x, room.plan_y + n0.y) == pytest.approx(abs_before)
+
+
+def test_no_detection_outside_room_shape(tmp_path):
+    # L-vormige kamer 5x4 zonder het kwadrant rechtsonder; persoon staat in dat kwadrant
+    rooms = _privacy_run(tmp_path, (4.0, 3.2), areas=[{"x": 0, "y": 0, "width": 5, "depth": 2.5},
+                                                      {"x": 0, "y": 2.5, "width": 2.5, "depth": 1.5}])
+    assert all(not any(p["x"] > 2.6 and p["y"] > 2.6 for p in r["persons"]) for r in rooms)
+
+
+def test_floor_crud(house):
+    from fastapi.testclient import TestClient
+    from wifisense.web import Hub, create_app
+    cfg, eng, sim, t0 = house
+    c = TestClient(create_app(eng, Hub()))
+    r = c.post("/api/floors", json={"name": "Zolder"})
+    assert r.status_code == 200 and r.json()["level"] == 2
+    assert c.post("/api/floors", json={"name": "Zolder"}).status_code == 400
+    assert c.post("/api/floors", json={"name": "Kelder", "level": -1}).json()["level"] == -1
+    assert [f["name"] for f in c.get("/api/floors").json()][0] == "Kelder"
+    # hernoemen werkt door in de ruimtes
+    c.put("/api/floors/eerste_verdieping", json={"name": "1e verdieping"})
+    assert cfg.room("slaapkamer").floor == "1e verdieping"
+    assert c.delete("/api/floors/eerste_verdieping").status_code == 400   # bevat nog een ruimte
+    assert c.delete("/api/floors/zolder").status_code == 200
+    # lege verdieping blijft bestaan na een ruimtewijziging
+    c.post("/api/floors", json={"name": "Zolder"})
+    eng.upsert_room({"width": 5.5}, "woonkamer")
+    assert "Zolder" in [f.name for f in cfg.floors]

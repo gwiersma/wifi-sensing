@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import Config, Node, Room
+from .config import Area, Config, Floor, Node, Room
 from .activity import ActivityMap
 from .link import Baseline, Link, LinkFeatures, LinkScore
 from .posture import POSTURES, PostureFeatures, PostureModel, features_dict
@@ -147,7 +147,7 @@ class RoomRuntime:
                                            det.min_person_distance, det.max_persons,
                                            relative=det.secondary_peak_ratio, sigma=det.person_sigma,
                                            mask=mask)
-        peaks = [p for p in peaks if not self.room.is_excluded(p.x, p.y)]
+        peaks = [p for p in peaks if not self.room.is_blocked(p.x, p.y)]
         self.tracks = [] if calibrating else self.tracker.update(peaks, now)
 
         for t in self.tracks:
@@ -183,7 +183,7 @@ class RoomRuntime:
         r, out = self.room, []
         tol = 0.05
         for n in r.nodes:
-            if not (-tol <= n.x <= r.width + tol and -tol <= n.y <= r.depth + tol):
+            if not r.contains(n.x, n.y, tol):
                 out.append(f"Node {n.id} staat buiten de ruimte ({n.x:.1f}, {n.y:.1f}); verplaats hem.")
             elif r.is_excluded(n.x, n.y):
                 out.append(f"Node {n.id} staat op/naast een gedeelde muur of in een privézone; "
@@ -193,24 +193,30 @@ class RoomRuntime:
         return out
 
     def _exclusion_rects_key(self) -> tuple:
-        return tuple((z.x, z.y, z.width, z.depth) for z in self.room.exclusion_rects())
+        r = self.room
+        return (tuple((z.x, z.y, z.width, z.depth) for z in r.exclusion_rects()),
+                tuple((a.x, a.y, a.width, a.depth) for a in r.areas))
 
     def _exclusion_mask(self) -> np.ndarray | None:
         """Boolean per tomografie-cel: True = uitgesloten (wordt nooit als persoon gezien)."""
         key = self._exclusion_rects_key()
-        if not key:
+        if not any(key):
             return None
         if getattr(self, "_mask_key", None) != key:
             c = self.tomo.centers
-            self._mask = np.array([self.room.is_excluded(x, y) for x, y in c])
+            self._mask = np.array([self.room.is_blocked(x, y) for x, y in c])
             self._mask_key = key
         return self._mask
 
     def _link_excluded(self, a: Node, b: Node, max_fraction: float = 0.5) -> bool:
-        if not self.room.exclude_zones and not self.room.shared_walls:
+        r = self.room
+        if not r.exclude_zones and not r.shared_walls and not r.areas:
             return False
         ts = np.linspace(0, 1, 21)
-        inside = sum(self.room.is_excluded(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)) for t in ts)
+        # een link die vooral door privégebied of door een andere ruimte loopt
+        # (bijv. over de 'inham' van een L-vormige kamer) telt niet mee
+        inside = sum(r.is_excluded(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
+                     or not r.contains(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), tol=0.05) for t in ts)
         return inside / len(ts) > max_fraction
 
     def _posture_features(self, t: Track, scores, pos) -> PostureFeatures:
@@ -268,6 +274,7 @@ class RoomRuntime:
             "shared_walls": list(r.shared_walls), "shared_wall_margin": r.shared_wall_margin,
             "exclude_zones": [z.model_dump() for z in r.exclude_zones],
             "exclusions": [z.model_dump() for z in r.exclusion_rects()],
+            "areas": [a.model_dump() for a in r.area_rects()],
             "warnings": self.warnings(),
             "image": {"nx": self.tomo.nx, "ny": self.tomo.ny, "max": round(vmax, 2),
                       "data": np.round(self.img / vmax * 255).astype(int).ravel().tolist()},
@@ -347,10 +354,87 @@ class Engine:
             self.rooms[room.id].tracker.reset()
 
     def _refresh_floors(self) -> None:
-        fresh = Config.model_validate({"floors": [f.model_dump() for f in self.cfg.floors
-                                                  if any(r.floor == f.name for r in self.cfg.rooms)],
+        """Voeg verdiepingen toe die alleen in rooms genoemd worden (lege blijven bestaan)."""
+        fresh = Config.model_validate({"floors": [f.model_dump() for f in self.cfg.floors],
                                        "rooms": [r.model_dump() for r in self.cfg.rooms]})
         self.cfg.floors = fresh.floors
+
+    # ------------------------------------------------------------- floors
+    def _floor(self, key: str) -> Floor | None:
+        return next((f for f in self.cfg.floors if key in (f.id, f.name)), None)
+
+    def upsert_floor(self, data: dict, floor_id: str | None = None) -> Floor:
+        """Maak een verdieping aan of wijzig naam/niveau. Hernoemen past ook de ruimtes aan."""
+        with self.lock:
+            old = self._floor(floor_id) if floor_id else None
+            if floor_id and old is None:
+                raise ValueError(f"onbekende verdieping {floor_id!r}")
+            merged = {**(old.model_dump() if old else {}), **data}
+            if old:
+                merged["id"] = old.id
+            elif "level" not in merged:
+                merged["level"] = max((f.level for f in self.cfg.floors), default=-1) + 1
+            floor = Floor.model_validate(merged)
+            clash = self._floor(floor.name)
+            if clash is not None and clash is not old:
+                raise ValueError(f"verdieping {floor.name!r} bestaat al")
+            if not old and self._floor(floor.id):
+                raise ValueError(f"verdieping {floor.id!r} bestaat al")
+            if old:
+                for r in self.cfg.rooms:
+                    if r.floor == old.name:
+                        r.floor = floor.name
+                self.cfg.floors[self.cfg.floors.index(old)] = floor
+            else:
+                self.cfg.floors.append(floor)
+            self.cfg.floors.sort(key=lambda f: f.level)
+            self._save_layout()
+            return floor
+
+    def delete_floor(self, floor_id: str) -> None:
+        with self.lock:
+            floor = self._floor(floor_id)
+            if floor is None:
+                raise ValueError(f"onbekende verdieping {floor_id!r}")
+            if any(r.floor == floor.name for r in self.cfg.rooms):
+                raise ValueError("verdieping bevat nog ruimtes; verplaats of verwijder die eerst")
+            self.cfg.floors.remove(floor)
+            self._save_layout()
+
+    # -------------------------------------------------------------- shape
+    def set_room_shape(self, room_id: str | None, boxes: list[dict], extra: dict | None = None) -> Room:
+        """Zet de vorm van een ruimte uit rechthoeken in VERDIEPINGS-coördinaten
+        (meter, zoals getekend op de plattegrond). De ruimte wordt de omsluitende
+        rechthoek; nodes/zones schuiven mee zodat ze op dezelfde plek blijven.
+        room_id=None maakt een nieuwe ruimte (extra moet dan minstens 'name' bevatten)."""
+        if not boxes:
+            raise ValueError("minstens één rechthoek nodig")
+        areas = [Area.model_validate(b) for b in boxes]
+        x0 = min(a.x for a in areas)
+        y0 = min(a.y for a in areas)
+        x1 = max(a.x + a.width for a in areas)
+        y1 = max(a.y + a.depth for a in areas)
+        with self.lock:
+            old = self.cfg.room(room_id) if room_id else None
+            if room_id and old is None:
+                raise ValueError(f"onbekende ruimte {room_id!r}")
+            dx = x0 - (old.plan_x if old else x0)
+            dy = y0 - (old.plan_y if old else y0)
+
+            def shift(items):
+                return [{**i.model_dump(), "x": round(i.x - dx, 3), "y": round(i.y - dy, 3)} for i in items]
+
+            local = [Area(x=round(a.x - x0, 3), y=round(a.y - y0, 3), width=a.width, depth=a.depth) for a in areas]
+            full = len(local) == 1 and local[0].x == 0 and local[0].y == 0
+            data = {**(extra or {}),
+                    "plan_x": round(x0, 3), "plan_y": round(y0, 3),
+                    "width": round(x1 - x0, 3), "depth": round(y1 - y0, 3),
+                    "areas": [] if full else [a.model_dump() for a in local]}
+            if old:
+                data.update(nodes=shift(old.nodes), zones=shift(old.zones), exclude_zones=shift(old.exclude_zones))
+                if old.access_point:
+                    data["access_point"] = shift([old.access_point])[0]
+            return self.upsert_room(data, room_id)
 
     def upsert_room(self, data: dict, room_id: str | None = None) -> Room:
         """Maak een ruimte aan (room_id=None) of wijzig er een: naam, verdieping,
