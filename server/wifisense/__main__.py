@@ -57,6 +57,14 @@ async def amain(config_path: str | None) -> None:
         engine.layout_listeners.append(mqtt.republish)
         mqtt.start()
 
+    radar = None
+    if any(r.radar for r in cfg.rooms):
+        from .sources.radar import RadarMqtt
+
+        radar = RadarMqtt(cfg, engine.radar)   # Uses the broker settings from cfg.mqtt.
+        engine.layout_listeners.append(radar.resubscribe)
+        radar.start()
+
     async def ticker() -> None:
         period = 1.0 / cfg.detection.tick_hz
         last_mqtt = 0.0
@@ -90,6 +98,8 @@ async def amain(config_path: str | None) -> None:
             transport.close()
         if mqtt:
             mqtt.stop()
+        if radar:
+            radar.stop()
 
 
 def main() -> None:

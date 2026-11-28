@@ -18,6 +18,7 @@ from .i18n import t as tr
 from .link import Baseline, Link, LinkFeatures, LinkScore
 from .posture import POSTURES, PostureFeatures, PostureModel, features_dict
 from .protocol import Sample
+from .sources.radar import RadarStore, RadarTeacher, presence_evidence, vitals
 from .tomography import Tomography
 
 log = logging.getLogger(__name__)
@@ -115,9 +116,10 @@ class Tracker:
 
 # -------------------------------------------------------------- per room
 class RoomRuntime:
-    def __init__(self, cfg: Config, room: Room):
+    def __init__(self, cfg: Config, room: Room, radar: RadarStore | None = None):
         self.cfg = cfg
         self.room = room
+        self.radar = radar   # Optional mmWave radar readings (extra presence evidence only)
         det = cfg.detection
         self.tomo = Tomography(room.width, room.depth, room.cell_size,
                                det.link_ellipse_width, det.regularization)
@@ -187,13 +189,20 @@ class RoomRuntime:
         room_scores = [scores[k].total for k in self.keys]
         strong = sum(1 for s in room_scores if s > 3.0)
         # Breathing is the strongest proof that a motionless person is still there.
+        # A radar is extra evidence; it never creates tracks and respects exclusions.
         evidence = (bool(self.tracks) or (room_scores and strong >= max(2, len(room_scores) // 4))
-                    or self.breathing_bpm is not None)
+                    or self.breathing_bpm is not None or self.radar_presence())
         if evidence and not calibrating:
             self.last_evidence = now
         self.presence = self.last_evidence > 0 and (now - self.last_evidence) < det.person_hold_s
         self.count = len(self.tracks) if self.tracks else (1 if self.presence else 0)
         self.motion_level = float(np.mean([scores[k].motion for k in self.keys])) if self.keys else 0.0
+
+    def radar_presence(self) -> bool:
+        """Radar presence evidence; ignored when its target is in an excluded spot."""
+        if self.radar is None or self.room.radar is None:
+            return False
+        return presence_evidence(self.room, self.radar.reading(self.room.id))
 
     def warnings(self) -> list[str]:
         """Return room setup problems for the user to resolve."""
@@ -366,6 +375,8 @@ class Engine:
         self.links: dict[tuple[str, str], Link] = {}
         self.node_seen: dict[str, float] = {}
         self.posture = PostureModel(self.data_dir / "posture_samples.json", k=self.det.knn_k)
+        self.radar = RadarStore(cfg)
+        self.radar_teacher = RadarTeacher(self.data_dir / "radar_samples.json")
         self.calibration: dict | None = None
         self.recording: dict | None = None
         self._stored_baselines: dict[str, dict] = {}
@@ -373,7 +384,7 @@ class Engine:
         self.started = time.monotonic()
         self._load_layout()
         self._load_baselines()
-        self.rooms: dict[str, RoomRuntime] = {r.id: RoomRuntime(cfg, r) for r in cfg.rooms}
+        self.rooms: dict[str, RoomRuntime] = {r.id: RoomRuntime(cfg, r, self.radar) for r in cfg.rooms}
         self._load_activity()
         self._activity_saved = time.monotonic()
         self.layout_listeners: list = []   # Called after layout changes
@@ -396,6 +407,10 @@ class Engine:
             data = json.loads(p.read_text())
             if data.get("version") == 2:
                 fresh = Config.model_validate({"floors": data.get("floors", []), "rooms": data["rooms"]})
+                # Radars are configured in config.yaml; keep them when the saved layout has none.
+                radars = {r.id: r.radar for r in self.cfg.rooms if r.radar}
+                for r in fresh.rooms:
+                    r.radar = r.radar or radars.get(r.id)
                 self.cfg.rooms, self.cfg.floors = fresh.rooms, fresh.floors
             else:
                 for room_id, nodes in data.get("rooms", {}).items():
@@ -532,7 +547,7 @@ class Engine:
                 self.cfg.rooms.append(room)
             self._refresh_floors()
             prev = self.rooms.get(room.id)
-            rt = RoomRuntime(self.cfg, room)
+            rt = RoomRuntime(self.cfg, room, self.radar)
             if prev and (prev.room.width, prev.room.depth, prev.room.cell_size) == \
                     (room.width, room.depth, room.cell_size):
                 rt.tracker, rt.activity = prev.tracker, prev.activity
@@ -708,6 +723,12 @@ class Engine:
         for rt in self.rooms.values():
             rt.process(now, scores, self.posture, calibrating, self.links)
 
+        if not calibrating:
+            for rt in self.rooms.values():
+                if rt.room.radar and rt.room.radar.teacher:
+                    self.radar_teacher.step(rt.room, self.radar.reading(rt.room.id), rt.tracks,
+                                            self.posture, now)
+
         if self.recording:
             rec = self.recording
             if now >= rec["until"]:
@@ -731,10 +752,26 @@ class Engine:
         return self.state
 
     # --------------------------------------------------------------- state
+    def _radar_state(self, rt: RoomRuntime) -> dict:
+        """Radar fields of a room's state. Heart rate only ever comes from a radar."""
+        room = rt.room
+        if room.radar is None:
+            return {"heart_rate_bpm": None, "heart_rate_source": None, "radar": None}
+        reading = self.radar.reading(room.id)
+        hr, br = vitals(room, reading, self.radar.clock())
+        return {
+            "heart_rate_bpm": hr, "heart_rate_source": "radar" if hr is not None else None,
+            "radar": {"presence": reading.get("presence"), "evidence": rt.radar_presence(),
+                      "breathing_bpm": br, "position": room.radar.position.model_dump(),
+                      "teacher": self.radar_teacher.summary(room.id) if room.radar.teacher else None},
+        }
+
     def _build_state(self, now: float, scores: dict) -> dict:
         positions = self.cfg.all_positions()
         names = {mac: entries[0][1].id for mac, entries in positions.items()}
         rooms = [rt.state(now, self.sim_truth.get(rt.room.id)) for rt in self.rooms.values()]
+        for r, rt in zip(rooms, self.rooms.values()):
+            r.update(self._radar_state(rt))
 
         floors = []
         for f in self.cfg.floors:

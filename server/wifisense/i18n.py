@@ -34,6 +34,9 @@ TEXTS: dict[str, dict[str, str]] = {
         "warn.node_outside": "Node {node} is outside the room ({x:.1f}, {y:.1f}); move it.",
         "warn.node_excluded": "Node {node} is on/next to a shared wall or in a private zone; move it to an interior wall.",
         "warn.few_nodes": "Fewer than 3 nodes: position and people count are unreliable.",
+        "heart_rate_radar": "Heart rate (radar)",
+        "breathing_rate_radar": "Breathing rate (radar)",
+        "unit_breaths": "breaths/min",
     },
     "nl": {
         "someone_home": "Iemand thuis",
@@ -64,6 +67,9 @@ TEXTS: dict[str, dict[str, str]] = {
         "warn.node_outside": "Node {node} staat buiten de ruimte ({x:.1f}, {y:.1f}); verplaats hem.",
         "warn.node_excluded": "Node {node} staat op/naast een gedeelde muur of in een privézone; verplaats hem naar een binnenmuur.",
         "warn.few_nodes": "Minder dan 3 nodes: positie en aantal personen zijn dan onbetrouwbaar.",
+        "heart_rate_radar": "Hartslag (radar)",
+        "breathing_rate_radar": "Ademhaling (radar)",
+        "unit_breaths": "ademhalingen/min",
     },
 }
 

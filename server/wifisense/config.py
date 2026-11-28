@@ -54,6 +54,71 @@ class Area(BaseModel):
         return self.x - tol <= x <= self.x + self.width + tol and self.y - tol <= y <= self.y + self.depth + tol
 
 
+class RadarEntity(BaseModel):
+    """One Home Assistant / ESPHome entity of a radar, read from its MQTT state topic.
+
+    Either give the HA entity id (the topic then follows HA's `mqtt_statestream`
+    layout `<statestream_prefix>/<domain>/<object_id>/state`) or an explicit
+    `state_topic`, such as ESPHome's own `<node>/sensor/<name>/state`.
+    In YAML a plain string is shorthand for `{entity: <string>}`."""
+
+    entity: str = ""
+    state_topic: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_str(cls, data):
+        return {"entity": data} if isinstance(data, str) else data
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.state_topic and "." not in self.entity:
+            raise ValueError(f"Radar entity {self.entity!r} needs the form 'domain.object_id' or a state_topic")
+        return self
+
+    def topic(self, statestream_prefix: str) -> str:
+        if self.state_topic:
+            return self.state_topic
+        domain, object_id = self.entity.split(".", 1)
+        return f"{statestream_prefix}/{domain}/{object_id}/state"
+
+
+class RadarPosition(BaseModel):
+    """Where the radar is mounted, in room-local meters. `heading` is the
+    direction it faces in degrees: 0 = +x (right on the plan), 90 = +y (down
+    on the plan). A target's angle is added to the heading."""
+
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 1.0
+    heading: float = 0.0
+
+
+class Radar(BaseModel):
+    """An optional mmWave radar in a room, read via Home Assistant/ESPHome MQTT."""
+
+    presence_entity: RadarEntity
+    distance_entity: RadarEntity | None = None      # Distance to the (nearest) target
+    angle_entity: RadarEntity | None = None         # Angle of that target relative to the heading (degrees)
+    target_count_entity: RadarEntity | None = None  # Number of targets (LD2450)
+    posture_entity: RadarEntity | None = None       # Text: walking/standing/sitting/lying (if the radar knows)
+    heart_rate_entity: RadarEntity | None = None    # Beats per minute (vital-signs radar, e.g. MR60BHA2)
+    breathing_entity: RadarEntity | None = None     # Breaths per minute (vital-signs radar)
+    position: RadarPosition = RadarPosition()
+    distance_unit: Literal["m", "cm", "mm"] = "cm"
+    statestream_prefix: str = "homeassistant"       # base_topic of HA's mqtt_statestream
+    vitals_timeout_s: float = 120.0                 # Hide heart/breathing rate older than this
+    # Teacher mode: label WiFi features with what the radar sees (opt-in).
+    teacher: bool = False
+    teacher_interval_s: float = Field(5.0, gt=0)    # At most one sample per interval
+    teacher_match_m: float = Field(1.5, gt=0)       # Max distance between WiFi track and radar target
+
+    def entities(self) -> dict[str, RadarEntity]:
+        """Return the configured entities by field name without the `_entity` suffix."""
+        return {name[:-len("_entity")]: getattr(self, name) for name in type(self).model_fields
+                if name.endswith("_entity") and getattr(self, name) is not None}
+
+
 class Room(BaseModel):
     """A room with its own nodes. A link counts toward a room when both
     endpoints are in it. A node can belong to multiple rooms, such as when
@@ -77,6 +142,7 @@ class Room(BaseModel):
     # Walls shared with neighbors are top (y=0), bottom (y=depth), left (x=0), or right (x=width).
     shared_walls: list[Literal["top", "bottom", "left", "right"]] = Field(default_factory=list)
     shared_wall_margin: float = Field(0.75, ge=0.0, le=3.0)  # Width in meters of the exclusion strip along a shared wall
+    radar: Radar | None = None  # Optional mmWave radar (extra presence evidence, vitals, teacher)
 
     @model_validator(mode="after")
     def _id(self):
