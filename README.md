@@ -265,6 +265,176 @@ A spare adapter that supports monitor mode can act as an extra receiver
 don't expose CSI. It needs `network_mode: host` and `cap_add: [NET_ADMIN,
 NET_RAW]`. It only listens to your own nodes.
 
+## Optional: mmWave radar
+
+A cheap mmWave radar in a room adds three things on top of WiFi:
+
+1. **Presence evidence.** "The radar sees someone" keeps the room present,
+   e.g. someone sitting very still. It never creates people on the map, and it
+   never overrides privacy: when the radar reports a distance, its target is
+   placed in the room and ignored if that spot is in a shared-wall strip, a
+   private zone, or outside the room.
+2. **Heart rate and breathing rate** from a 60 GHz vital-signs radar. Heart
+   rate comes **from the radar, not WiFi**: rooms without such a radar have no
+   heart rate at all. **Not a medical device**: don't use it for health or
+   safety decisions.
+3. **Teacher mode** (opt-in): the radar labels WiFi training data. See below.
+
+### Supported modules
+
+| Module | Gives | Use for |
+|---|---|---|
+| HLK-LD2410 (B/C) | presence, distance (one target, no angle) | presence |
+| HLK-LD2450 | up to 3 targets with x/y, distance, angle, target count | presence, position, teacher |
+| Seeed MR60BHA2 (60 GHz) | presence, heart rate, breathing rate, distance | vitals |
+
+Others work too if ESPHome exposes a presence binary sensor and optionally
+numeric distance/angle/heart-rate/breathing sensors.
+
+### Getting the radar's state onto MQTT
+
+The radar runs on its own ESP with ESPHome. The server only *listens* to MQTT
+state topics, on the broker from the `mqtt:` section. Pick one:
+
+**A. Home Assistant `mqtt_statestream`** (radar added to HA via the normal
+ESPHome integration). Add to HA's `configuration.yaml`:
+
+```yaml
+mqtt_statestream:
+  base_topic: homeassistant
+  include:
+    entities:
+      - binary_sensor.radar_kamer_presence
+      - sensor.radar_kamer_target_1_distance
+      - sensor.radar_kamer_target_1_angle
+      - sensor.radar_kamer_presence_target_count
+```
+
+The state of `sensor.x` is then published on `homeassistant/sensor/x/state`.
+In the radar config you just give the entity ids (and `statestream_prefix`
+if your `base_topic` differs).
+
+**B. ESPHome's own MQTT client** (no HA in between). Add `mqtt:` to the
+ESPHome YAML; each entity publishes on `<node name>/<domain>/<object id>/state`.
+Give that topic per entity with `state_topic`.
+
+### ESPHome examples
+
+LD2450 (presence, position, teacher):
+
+```yaml
+esphome:
+  name: radar-kamer
+uart:
+  id: ld2450_uart
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 256000
+ld2450:
+  id: ld2450_radar
+  uart_id: ld2450_uart
+binary_sensor:
+  - platform: ld2450
+    has_target:
+      name: Presence
+sensor:
+  - platform: ld2450
+    target_count:
+      name: Presence target count
+    target_1:
+      distance:
+        name: Target 1 distance   # mm
+      angle:
+        name: Target 1 angle      # degrees
+# Option B only:
+# mqtt:
+#   broker: 192.168.1.10
+```
+
+LD2410 (presence only, distance without angle):
+
+```yaml
+ld2410:
+binary_sensor:
+  - platform: ld2410
+    has_target:
+      name: Presence
+sensor:
+  - platform: ld2410
+    detection_distance:
+      name: Detection distance    # cm
+```
+
+MR60BHA2 (vitals; e.g. the Seeed XIAO ESP32C6 kit):
+
+```yaml
+seeed_mr60bha2:
+binary_sensor:
+  - platform: seeed_mr60bha2
+    has_target:
+      name: Person
+sensor:
+  - platform: seeed_mr60bha2
+    heart_rate:
+      name: Heart rate
+    breath_rate:
+      name: Breathing rate
+    distance:
+      name: Distance              # cm
+```
+
+### Server config
+
+```yaml
+rooms:
+  - name: Kamer
+    width: 5
+    depth: 4
+    radar:
+      presence_entity: binary_sensor.radar_kamer_presence          # option A
+      distance_entity:                                             # option B: explicit topic
+        state_topic: radar-kamer/sensor/target_1_distance/state
+      angle_entity: sensor.radar_kamer_target_1_angle
+      target_count_entity: sensor.radar_kamer_presence_target_count
+      # heart_rate_entity: sensor.vitals_kamer_heart_rate
+      # breathing_entity: sensor.vitals_kamer_breathing_rate
+      # posture_entity: sensor.radar_kamer_posture   # only if something reports walking/standing/sitting/lying
+      distance_unit: mm            # m | cm (default, LD2410/MR60BHA2) | mm (LD2450)
+      position: {x: 2.5, y: 0.0, z: 1.2, heading: 90}
+      teacher: false
+```
+
+- `position` is the radar's mounting point in room-local meters. `heading` is
+  the direction it faces: 0° = +x (right on the plan), 90° = +y (down on the
+  plan). A target's `angle` is added to the heading; if targets show up
+  mirrored, your module counts angles the other way: flip the sign with an HA
+  template sensor.
+- Without an `angle_entity` (LD2410), the privacy check places the target on
+  the radar's centre line at the reported distance. Aim such radars away from
+  shared walls and limit their range with the module's own distance gates.
+  Without a `distance_entity` the radar's presence is used as is.
+- HA gets a *Heart rate (radar)* and *Breathing rate (radar)* sensor per room
+  that has those entities. The room state carries `heart_rate_bpm` with
+  `heart_rate_source: "radar"`. Vitals older than `vitals_timeout_s` (120 s),
+  or while the radar reports nobody, are hidden.
+
+### Teacher mode
+
+With `teacher: true` the radar labels WiFi training data, at most once every
+`teacher_interval_s` (5 s). A sample is taken only when the radar reports
+presence, exactly one target (if it has a target count), a distance **and**
+an angle, at a non-excluded spot, and WiFi tracks exactly one person within
+`teacher_match_m` (1.5 m) of it.
+
+- **Position**: every sample stores the WiFi position, the radar position and
+  the WiFi posture features in `data_dir/radar_samples.json`. The room state
+  shows the sample count and the median WiFi-vs-radar position error.
+- **Posture**: LD2410/LD2450 cannot tell standing from sitting or lying, so we
+  don't guess. A sample gets a posture label only when `posture_entity`
+  reports one, or as *walking* when the radar target itself moves faster than
+  0.35 m/s. Labelled samples go into the same kNN training as manual
+  recordings (`posture_samples.json`; *Clear training* removes them).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents: see [AGENTS.md](AGENTS.md).
