@@ -1,5 +1,7 @@
 # WiFi Sensing → Home Assistant
 
+> 🇬🇧 English: [README.md](README.md) · Testplan (EN): [docs/TESTPLAN.md](docs/TESTPLAN.md)
+
 Aanwezigheidsdetectie met WiFi (Channel State Information) voor Home Assistant:
 **meerdere personen per ruimte**, hun **positie** en **houding** (lopend / staand /
 zittend / liggend), voor **meerdere ruimtes op meerdere verdiepingen**.

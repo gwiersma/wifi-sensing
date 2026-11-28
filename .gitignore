@@ -5,6 +5,7 @@ firmware/build*/
 firmware/sdkconfig
 firmware/sdkconfig.old
 firmware/managed_components/
+server/wifisense/static/firmware-*.json
 config/config.yaml
 data/
 .pytest_cache/

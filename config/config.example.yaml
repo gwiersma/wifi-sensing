@@ -1,58 +1,67 @@
-# Kopieer naar config/config.yaml en pas aan.
-# Coördinaten in meters; (0,0) = linkerbovenhoek van de ruimte, x naar rechts, y naar beneden.
-# z = hoogte van de node. Mix lage (~0.5 m) en hoge (~1.7 m) nodes: dat is nodig om
-# staan / zitten / liggen te onderscheiden.
+# Copy to config/config.yaml and adjust.
+# Everything about floors/rooms/nodes/zones can also be drawn in the web UI;
+# changes made there are stored in /data/layout.json and take precedence.
+#
+# Coordinates are meters; (0,0) = top-left corner of a room, x to the right, y down.
+# z = height of a node. Mix low (~0.5 m) and high (~1.7 m) nodes: that is what
+# makes standing / sitting / lying distinguishable.
+
+language: en            # en | nl - Home Assistant entity names and zone suggestions
 
 floors:
-  - name: Begane grond
+  - name: Ground floor
     level: 0
-  - name: Eerste verdieping
+  - name: First floor
     level: 1
 
 rooms:
-  - name: Woonkamer
-    floor: Begane grond
+  - name: Living room
+    floor: Ground floor
     width: 6.0
     depth: 4.5
-    plan_x: 0          # positie op de plattegrond van de verdieping (alleen voor de webpagina)
+    plan_x: 0           # position on the floor plan of this floor
     plan_y: 0
     nodes:
-      - {id: wk-laag-1, mac: "aa:bb:cc:00:00:01", x: 0.0, y: 0.0, z: 0.5}
-      - {id: wk-hoog-1, mac: "aa:bb:cc:00:00:02", x: 6.0, y: 0.0, z: 1.7}
-      - {id: wk-laag-2, mac: "aa:bb:cc:00:00:03", x: 6.0, y: 2.2, z: 0.5}
-      - {id: wk-hoog-2, mac: "aa:bb:cc:00:00:04", x: 6.0, y: 4.5, z: 1.7}
-      - {id: wk-laag-3, mac: "aa:bb:cc:00:00:05", x: 0.0, y: 4.5, z: 0.5}
-      - {id: wk-hoog-3, mac: "aa:bb:cc:00:00:06", x: 0.0, y: 2.2, z: 1.7}
+      - {id: lr-low-1,  mac: "aa:bb:cc:00:00:01", x: 0.0, y: 0.0, z: 0.5}
+      - {id: lr-high-1, mac: "aa:bb:cc:00:00:02", x: 6.0, y: 0.0, z: 1.7}
+      - {id: lr-low-2,  mac: "aa:bb:cc:00:00:03", x: 6.0, y: 2.2, z: 0.5}
+      - {id: lr-high-2, mac: "aa:bb:cc:00:00:04", x: 6.0, y: 4.5, z: 1.7}
+      - {id: lr-low-3,  mac: "aa:bb:cc:00:00:05", x: 0.0, y: 4.5, z: 0.5}
+      - {id: lr-high-3, mac: "aa:bb:cc:00:00:06", x: 0.0, y: 2.2, z: 1.7}
     zones:
-      - {name: Bank, x: 0.3, y: 2.8, width: 2.5, depth: 1.4}
-      - {name: Eettafel, x: 3.5, y: 0.5, width: 2.0, depth: 1.5}
-    # privacy: grenst een muur aan de buren? Zet daar dan geen nodes en sluit een strook uit:
+      - {name: Couch, x: 0.3, y: 2.8, width: 2.5, depth: 1.4}
+      - {name: Dining table, x: 3.5, y: 0.5, width: 2.0, depth: 1.5}
+    # An L-shaped room is a set of boxes (room coordinates); omit for a plain rectangle:
+    # areas:
+    #   - {x: 0, y: 0, width: 6.0, depth: 2.5}
+    #   - {x: 0, y: 2.5, width: 3.0, depth: 2.0}
+    # Privacy: does a wall border your neighbours? Put no nodes there and exclude a strip:
     # shared_walls: [left]        # top / bottom / left / right
     # shared_wall_margin: 0.75
     # exclude_zones:
-    #   - {name: buren, x: 5.5, y: 0, width: 0.5, depth: 4.5}
+    #   - {name: neighbours, x: 5.5, y: 0, width: 0.5, depth: 4.5}
 
-  - name: Keuken
-    floor: Begane grond
+  - name: Kitchen
+    floor: Ground floor
     width: 3.5
     depth: 4.5
     plan_x: 6.0
     plan_y: 0
     nodes:
-      # een node op de gedeelde muur mag in beide ruimtes staan (eigen coördinaten per ruimte)
-      - {id: wk-laag-2, mac: "aa:bb:cc:00:00:03", x: 0.0, y: 2.2, z: 0.5}
-      - {id: kk-hoog-1, mac: "aa:bb:cc:00:00:07", x: 3.5, y: 0.0, z: 1.7}
-      - {id: kk-laag-1, mac: "aa:bb:cc:00:00:08", x: 3.5, y: 4.5, z: 0.5}
+      # a node on a wall between two of YOUR rooms may belong to both (own coordinates per room)
+      - {id: lr-low-2,  mac: "aa:bb:cc:00:00:03", x: 0.0, y: 2.2, z: 0.5}
+      - {id: kit-high-1, mac: "aa:bb:cc:00:00:07", x: 3.5, y: 0.0, z: 1.7}
+      - {id: kit-low-1,  mac: "aa:bb:cc:00:00:08", x: 3.5, y: 4.5, z: 0.5}
 
-  - name: Slaapkamer
-    floor: Eerste verdieping
+  - name: Bedroom
+    floor: First floor
     width: 4.0
     depth: 3.5
     nodes:
-      - {id: sk-laag-1, mac: "aa:bb:cc:00:01:01", x: 0.0, y: 0.0, z: 0.5}
-      - {id: sk-hoog-1, mac: "aa:bb:cc:00:01:02", x: 4.0, y: 0.0, z: 1.7}
-      - {id: sk-laag-2, mac: "aa:bb:cc:00:01:03", x: 4.0, y: 3.5, z: 0.5}
-      - {id: sk-hoog-2, mac: "aa:bb:cc:00:01:04", x: 0.0, y: 3.5, z: 1.7}
+      - {id: bed-low-1,  mac: "aa:bb:cc:00:01:01", x: 0.0, y: 0.0, z: 0.5}
+      - {id: bed-high-1, mac: "aa:bb:cc:00:01:02", x: 4.0, y: 0.0, z: 1.7}
+      - {id: bed-low-2,  mac: "aa:bb:cc:00:01:03", x: 4.0, y: 3.5, z: 0.5}
+      - {id: bed-high-2, mac: "aa:bb:cc:00:01:04", x: 0.0, y: 3.5, z: 1.7}
     zones:
       - {name: Bed, x: 1.0, y: 1.0, width: 2.0, depth: 1.6}
 
@@ -60,18 +69,19 @@ sources:
   udp:
     enabled: true
     port: 5566
-  # Een Linux WiFi-adapter in monitor mode als extra ontvanger (RSSI van de
-  # ESP-NOW frames). Vereist cap_add NET_ADMIN/NET_RAW en network_mode: host.
+  # A Linux WiFi adapter in monitor mode as an extra receiver (RSSI of the ESP-NOW
+  # frames). Needs network_mode: host and cap_add NET_ADMIN/NET_RAW.
   monitor:
     enabled: false
     interface: wlan1
-    setup: true          # zet de interface zelf in monitor mode
-    channel: 6           # kanaal van het access point waar de nodes van deze ruimte op zitten
-    room: Woonkamer
+    setup: true           # put the interface in monitor mode automatically
+    channel: 6            # channel of the AP the nodes of this room use
+    room: Living room
     node_id: pi-monitor
     x: 3.0
     y: 0.0
     z: 1.2
+    accept_unknown: false # keep false: only listen to your own nodes (privacy)
   simulator:
     enabled: false
     persons: 3
@@ -81,14 +91,14 @@ detection:
   min_person_distance: 0.9
   max_persons: 6
   person_hold_s: 5
-  secondary_peak_ratio: 0.65   # lager = sneller een 2e persoon (meer kans op spookpersonen)
+  secondary_peak_ratio: 0.65   # lower = detects a 2nd person sooner (more ghost risk)
 
 mqtt:
   enabled: true
-  host: 192.168.1.10
+  host: homeassistant.local
   port: 1883
   username: wifisense
-  password: geheim
+  password: change-me
   discovery_prefix: homeassistant
   base_topic: wifisense
   device_name: WiFi Sensing
