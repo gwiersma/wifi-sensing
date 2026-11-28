@@ -1,13 +1,13 @@
-"""Linux WiFi-interface in monitor mode als extra sensing-ontvanger.
+"""Use a Linux WiFi interface in monitor mode as an additional sensing receiver.
 
-Standaard Linux-drivers geven geen CSI vrij, maar wel de ontvangststerkte
-(RSSI) van elk frame via de radiotap-header. Deze bron vangt de ESP-NOW
-sensing-frames van de ESP32 nodes op en maakt er RSSI-links van
-(node -> deze interface), die net als CSI-links in de tomografie en de
-aanwezigheidsdetectie meedoen.
+The radiotap header exposes each frame's received signal strength (RSSI) with
+standard Linux drivers, including drivers without CSI support. This source
+receives ESP-NOW sensing frames from ESP32 nodes and builds RSSI links from
+each node to the interface. Tomography and presence detection use these
+alongside CSI links.
 
-Vereist: host networking + CAP_NET_ADMIN/CAP_NET_RAW in de container en een
-adapter die monitor mode ondersteunt.
+This source requires host networking, CAP_NET_ADMIN and CAP_NET_RAW in the
+container, and an adapter that supports monitor mode.
 """
 from __future__ import annotations
 
@@ -28,19 +28,19 @@ log = logging.getLogger(__name__)
 
 ETH_P_ALL = 0x0003
 
-# radiotap velden 0..5: (uitlijning, grootte)
+# Radiotap field alignment and size for fields 0 through 5
 _RT_FIELDS = {0: (8, 8), 1: (1, 1), 2: (1, 1), 3: (2, 4), 4: (1, 2), 5: (1, 1)}
 
 
 def parse_radiotap(frame: bytes) -> tuple[int | None, int]:
-    """Geeft (rssi_dbm of None, lengte van de radiotap header)."""
+    """Return (rssi_dbm or None, radiotap header length)."""
     if len(frame) < 8:
         return None, 0
     _ver, _pad, rt_len = struct.unpack_from("<BBH", frame, 0)
     present = struct.unpack_from("<I", frame, 4)[0]
     first = present
     off = 8
-    while present & (1 << 31):        # extra present-woorden
+    while present & (1 << 31):        # Additional presence bitmap words
         if off + 4 > rt_len:
             return None, rt_len
         present = struct.unpack_from("<I", frame, off)[0]
@@ -66,7 +66,7 @@ def transmitter(frame: bytes, rt_len: int) -> str | None:
         return None
     fc = hdr[0]
     ftype = (fc >> 2) & 0x3
-    if ftype == 1:   # control frames (ACK/CTS) hebben geen zenderadres
+    if ftype == 1:   # Control frames such as ACK and CTS lack a transmitter address.
         return None
     return mac_str(hdr[10:16])
 
@@ -81,8 +81,8 @@ def setup_monitor(cfg: MonitorSource) -> None:
     for c in cmds:
         r = subprocess.run(c, capture_output=True, text=True)
         if r.returncode != 0:
-            raise RuntimeError(f"{' '.join(c)} faalde: {r.stderr.strip()}")
-    log.info("%s staat in monitor mode%s", iface, f" op kanaal {cfg.channel}" if cfg.channel else "")
+            raise RuntimeError(f"{' '.join(c)} failed: {r.stderr.strip()}")
+    log.info("%s is in monitor mode%s", iface, f" on channel {cfg.channel}" if cfg.channel else "")
 
 
 class MonitorReceiver(threading.Thread):
@@ -103,9 +103,9 @@ class MonitorReceiver(threading.Thread):
             sock.bind((self.cfg.interface, 0))
             sock.settimeout(1.0)
         except (OSError, RuntimeError) as e:
-            log.error("monitor-bron niet gestart: %s", e)
+            log.error("Could not start monitor source: %s", e)
             return
-        log.info("monitor-bron actief op %s", self.cfg.interface)
+        log.info("Monitor source active on %s", self.cfg.interface)
         min_dt = 1.0 / self.cfg.max_rate_hz
         while not self.stop_flag.is_set():
             try:
@@ -113,7 +113,7 @@ class MonitorReceiver(threading.Thread):
             except socket.timeout:
                 continue
             except OSError as e:
-                log.error("monitor socket fout: %s", e)
+                log.error("Monitor socket error: %s", e)
                 time.sleep(1)
                 continue
             rssi, rt_len = parse_radiotap(frame)

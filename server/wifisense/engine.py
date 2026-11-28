@@ -1,4 +1,4 @@
-"""Combineert alle links tot personen, houdingen en aanwezigheid, per ruimte."""
+"""Combine link measurements to estimate people, posture, and presence in each room."""
 from __future__ import annotations
 
 import json
@@ -13,6 +13,7 @@ import numpy as np
 
 from .config import Area, Config, Floor, Node, Room
 from .activity import ActivityMap
+from .i18n import t as tr
 from .link import Baseline, Link, LinkFeatures, LinkScore
 from .posture import POSTURES, PostureFeatures, PostureModel, features_dict
 from .protocol import Sample
@@ -31,7 +32,7 @@ class Track:
     last_seen: float
     strength: float
     hits: int = 1
-    age: int = 1          # aantal updates sinds aanmaken
+    age: int = 1          # Number of updates since creation
     vx: float = 0.0
     vy: float = 0.0
     votes: deque = field(default_factory=lambda: deque(maxlen=10))
@@ -65,7 +66,7 @@ class Tracker:
     def update(self, peaks, now: float) -> list[Track]:
         for t in self.tracks:
             t.age += 1
-        # globale greedy toewijzing op afstand (kortste paren eerst)
+        # Greedy matching across all pairs, shortest distances first.
         pairs = sorted(((np.hypot(p.x - t.x, p.y - t.y), ti, pi)
                         for ti, t in enumerate(self.tracks) for pi, p in enumerate(peaks)),
                        key=lambda x: x[0])
@@ -83,15 +84,15 @@ class Tracker:
             t.x, t.y = nx, ny
             t.last_seen, t.strength, t.hits = now, p.strength, t.hits + 1
         for ti, t in enumerate(self.tracks):
-            if ti not in used_t:   # niet gezien: snelheid uitdempen, sterkte laten zakken
+            if ti not in used_t:   # Reduce speed and strength for unmatched tracks.
                 t.vx *= 0.5
                 t.vy *= 0.5
                 t.strength *= 0.9
         for pi, p in enumerate(peaks):
             if pi not in used_p:
                 self.tracks.append(Track(self._free_id(), p.x, p.y, now, now, p.strength))
-        # vergeet oude/eenmalige tracks en voeg tracks samen die op elkaar liggen
-        # vergeet tracks die te lang weg zijn, of die nooit stabiel waren
+        # Drop stale or one-off tracks and merge overlapping tracks.
+        # Drop tracks that have gone stale or never stabilized.
         self.tracks = [t for t in self.tracks if now - t.last_seen < self.hold_s
                        and not (t.hits < 3 and now - t.created > 2.0)
                        and not (t.quality < 0.3 and t.age > 8)]
@@ -100,15 +101,15 @@ class Tracker:
             if all(np.hypot(t.x - k.x, t.y - k.y) > self.merge for k in keep):
                 keep.append(t)
         self.tracks = keep
-        # alleen bevestigde tracks: vaak genoeg gezien, of lang stabiel geweest
-        # (een stilzittend persoon kan even wegvallen en blijft dan staan)
+        # Keep tracks that were seen often enough or remained stable long enough.
+        # This retains a seated person's track if detection briefly drops out.
         return [t for t in self.tracks if t.hits >= 3 and (t.quality >= 0.5 or t.hits >= 40)]
 
     def reset(self) -> None:
         self.tracks = []
 
 
-# -------------------------------------------------------------- per ruimte
+# -------------------------------------------------------------- per room
 class RoomRuntime:
     def __init__(self, cfg: Config, room: Room):
         self.cfg = cfg
@@ -137,7 +138,7 @@ class RoomRuntime:
         det = self.cfg.detection
         pos = self.positions
         candidates = [k for k in scores if k[0] in pos and k[1] in pos]
-        # privacy: links die grotendeels door een uitgesloten gebied lopen tellen niet mee
+        # Ignore links that pass mostly through an excluded area.
         self.excluded_keys = [k for k in candidates if self._link_excluded(pos[k[0]], pos[k[1]])]
         self.keys = [k for k in candidates if k not in self.excluded_keys]
         segments = [((pos[a].x, pos[a].y), (pos[b].x, pos[b].y)) for a, b in self.keys]
@@ -161,14 +162,14 @@ class RoomRuntime:
             t.confidence = float(np.mean([c for l, c in t.votes if l == t.posture]))
             t.method, t.features, t.pf = method, features_dict(pf), pf
 
-        # activiteitskaart bijwerken (max 2 s per tick, zodat haperingen niet tellen)
+        # Cap activity map updates at 2 s per tick to avoid counting stalls.
         dt = 0.0 if self._last_t is None else min(now - self._last_t, 2.0)
         self._last_t = now
         if dt > 0:
             for t in self.tracks:
                 self.activity.add(t.x, t.y, t.posture, dt)
 
-        # aanwezigheid met hysterese: personen gevonden, of veel links sterk verstoord
+        # Apply presence hysteresis when people are detected or many links are strongly disturbed.
         room_scores = [scores[k].total for k in self.keys]
         strong = sum(1 for s in room_scores if s > 3.0)
         evidence = bool(self.tracks) or (room_scores and strong >= max(2, len(room_scores) // 4))
@@ -179,17 +180,17 @@ class RoomRuntime:
         self.motion_level = float(np.mean([scores[k].motion for k in self.keys])) if self.keys else 0.0
 
     def warnings(self) -> list[str]:
-        """Inrichtingsproblemen die de gebruiker moet oplossen."""
+        """Return room setup problems for the user to resolve."""
         r, out = self.room, []
+        lang = self.cfg.language
         tol = 0.05
         for n in r.nodes:
             if not r.contains(n.x, n.y, tol):
-                out.append(f"Node {n.id} staat buiten de ruimte ({n.x:.1f}, {n.y:.1f}); verplaats hem.")
+                out.append(tr(lang, "warn.node_outside", node=n.id, x=n.x, y=n.y))
             elif r.is_excluded(n.x, n.y):
-                out.append(f"Node {n.id} staat op/naast een gedeelde muur of in een privézone; "
-                           "verplaats hem naar een binnenmuur.")
+                out.append(tr(lang, "warn.node_excluded", node=n.id))
         if 0 < len(r.nodes) < 3:
-            out.append("Minder dan 3 nodes: positie en aantal personen zijn dan onbetrouwbaar.")
+            out.append(tr(lang, "warn.few_nodes"))
         return out
 
     def _exclusion_rects_key(self) -> tuple:
@@ -198,7 +199,7 @@ class RoomRuntime:
                 tuple((a.x, a.y, a.width, a.depth) for a in r.areas))
 
     def _exclusion_mask(self) -> np.ndarray | None:
-        """Boolean per tomografie-cel: True = uitgesloten (wordt nooit als persoon gezien)."""
+        """Return a tomography grid mask with True for cells excluded from detection."""
         key = self._exclusion_rects_key()
         if not any(key):
             return None
@@ -213,8 +214,8 @@ class RoomRuntime:
         if not r.exclude_zones and not r.shared_walls and not r.areas:
             return False
         ts = np.linspace(0, 1, 21)
-        # een link die vooral door privégebied of door een andere ruimte loopt
-        # (bijv. over de 'inham' van een L-vormige kamer) telt niet mee
+        # Ignore links that pass mostly through an excluded area or outside the room,
+        # such as across the cutout of an L-shaped room.
         inside = sum(r.is_excluded(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
                      or not r.contains(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), tol=0.05) for t in ts)
         return inside / len(ts) > max_fraction
@@ -302,7 +303,7 @@ class Engine:
         self.rooms: dict[str, RoomRuntime] = {r.id: RoomRuntime(cfg, r) for r in cfg.rooms}
         self._load_activity()
         self._activity_saved = time.monotonic()
-        self.layout_listeners: list = []   # aangeroepen na wijzigingen in de indeling
+        self.layout_listeners: list = []   # Called after layout changes
         self.state: dict = {}
 
     # ------------------------------------------------------------ layout
@@ -310,10 +311,10 @@ class Engine:
         return set(self.cfg.all_positions()) | set(self.node_seen)
 
     def _load_layout(self) -> None:
-        """Layout uit de webinterface (gaat boven config.yaml).
+        """Load the web interface layout, which takes precedence over config.yaml.
 
-        v1: {"rooms": {room_id: [nodes]}}          alleen nodeposities
-        v2: {"version": 2, "floors": [...], "rooms": [...]}  volledige indeling
+        v1: {"rooms": {room_id: [nodes]}}          node positions only
+        v2: {"version": 2, "floors": [...], "rooms": [...]}  complete layout
         """
         p = self.data_dir / "layout.json"
         if not p.exists():
@@ -328,9 +329,9 @@ class Engine:
                     room = self.cfg.room(room_id)
                     if room:
                         room.nodes = [Node.model_validate(n) for n in nodes]
-            log.info("layout geladen uit %s", p)
+            log.info("Loaded layout from %s", p)
         except (ValueError, KeyError) as e:
-            log.warning("kan layout niet laden: %s", e)
+            log.warning("Could not load layout: %s", e)
 
     def _save_layout(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -342,19 +343,19 @@ class Engine:
             try:
                 cb()
             except Exception:  # noqa: BLE001
-                log.exception("layout listener faalde")
+                log.exception("Layout listener failed")
 
     def set_layout(self, room_id: str, nodes: list[dict]) -> None:
         with self.lock:
             room = self.cfg.room(room_id)
             if room is None:
-                raise ValueError(f"onbekende ruimte {room_id!r}")
+                raise ValueError(f"Unknown room {room_id!r}")
             room.nodes = [Node.model_validate(n) for n in nodes]
             self._save_layout()
             self.rooms[room.id].tracker.reset()
 
     def _refresh_floors(self) -> None:
-        """Voeg verdiepingen toe die alleen in rooms genoemd worden (lege blijven bestaan)."""
+        """Add floors referenced only by rooms and retain empty floors."""
         fresh = Config.model_validate({"floors": [f.model_dump() for f in self.cfg.floors],
                                        "rooms": [r.model_dump() for r in self.cfg.rooms]})
         self.cfg.floors = fresh.floors
@@ -364,11 +365,11 @@ class Engine:
         return next((f for f in self.cfg.floors if key in (f.id, f.name)), None)
 
     def upsert_floor(self, data: dict, floor_id: str | None = None) -> Floor:
-        """Maak een verdieping aan of wijzig naam/niveau. Hernoemen past ook de ruimtes aan."""
+        """Create a floor or update its name and level. Renaming also updates its rooms."""
         with self.lock:
             old = self._floor(floor_id) if floor_id else None
             if floor_id and old is None:
-                raise ValueError(f"onbekende verdieping {floor_id!r}")
+                raise ValueError(f"Unknown floor {floor_id!r}")
             merged = {**(old.model_dump() if old else {}), **data}
             if old:
                 merged["id"] = old.id
@@ -377,9 +378,9 @@ class Engine:
             floor = Floor.model_validate(merged)
             clash = self._floor(floor.name)
             if clash is not None and clash is not old:
-                raise ValueError(f"verdieping {floor.name!r} bestaat al")
+                raise ValueError(f"Floor {floor.name!r} already exists")
             if not old and self._floor(floor.id):
-                raise ValueError(f"verdieping {floor.id!r} bestaat al")
+                raise ValueError(f"Floor {floor.id!r} already exists")
             if old:
                 for r in self.cfg.rooms:
                     if r.floor == old.name:
@@ -395,20 +396,21 @@ class Engine:
         with self.lock:
             floor = self._floor(floor_id)
             if floor is None:
-                raise ValueError(f"onbekende verdieping {floor_id!r}")
+                raise ValueError(f"Unknown floor {floor_id!r}")
             if any(r.floor == floor.name for r in self.cfg.rooms):
-                raise ValueError("verdieping bevat nog ruimtes; verplaats of verwijder die eerst")
+                raise ValueError("Move or delete the remaining rooms before deleting this floor")
             self.cfg.floors.remove(floor)
             self._save_layout()
 
     # -------------------------------------------------------------- shape
     def set_room_shape(self, room_id: str | None, boxes: list[dict], extra: dict | None = None) -> Room:
-        """Zet de vorm van een ruimte uit rechthoeken in VERDIEPINGS-coördinaten
-        (meter, zoals getekend op de plattegrond). De ruimte wordt de omsluitende
-        rechthoek; nodes/zones schuiven mee zodat ze op dezelfde plek blijven.
-        room_id=None maakt een nieuwe ruimte (extra moet dan minstens 'name' bevatten)."""
+        """Set the room shape from rectangles in floor-plan coordinates in meters.
+
+        Use the bounding rectangle for the room and adjust node and zone
+        coordinates to keep them in place on the floor plan. Pass room_id=None
+        to create a room, and include at least 'name' in extra in that case."""
         if not boxes:
-            raise ValueError("minstens één rechthoek nodig")
+            raise ValueError("At least one rectangle is required")
         areas = [Area.model_validate(b) for b in boxes]
         x0 = min(a.x for a in areas)
         y0 = min(a.y for a in areas)
@@ -417,7 +419,7 @@ class Engine:
         with self.lock:
             old = self.cfg.room(room_id) if room_id else None
             if room_id and old is None:
-                raise ValueError(f"onbekende ruimte {room_id!r}")
+                raise ValueError(f"Unknown room {room_id!r}")
             dx = x0 - (old.plan_x if old else x0)
             dy = y0 - (old.plan_y if old else y0)
 
@@ -437,20 +439,20 @@ class Engine:
             return self.upsert_room(data, room_id)
 
     def upsert_room(self, data: dict, room_id: str | None = None) -> Room:
-        """Maak een ruimte aan (room_id=None) of wijzig er een: naam, verdieping,
-        afmetingen, positie op de plattegrond, zones en eventueel nodes."""
+        """Create a room (room_id=None) or update its name, floor, dimensions,
+        floor-plan position, zones, and optionally nodes."""
         with self.lock:
             old = self.cfg.room(room_id) if room_id else None
             if room_id and old is None:
-                raise ValueError(f"onbekende ruimte {room_id!r}")
+                raise ValueError(f"Unknown room {room_id!r}")
             merged = {**(old.model_dump() if old else {}), **data}
             if old:
-                merged["id"] = old.id          # id blijft stabiel, ook bij hernoemen
+                merged["id"] = old.id          # Keep the ID stable when renaming the room.
             room = Room.model_validate(merged)
             if not old and self.cfg.room(room.id):
-                raise ValueError(f"ruimte {room.id!r} bestaat al")
+                raise ValueError(f"Room {room.id!r} already exists")
             if room.width <= 0.5 or room.depth <= 0.5:
-                raise ValueError("ruimte moet minstens 0.5 x 0.5 m zijn")
+                raise ValueError("Room must be at least 0.5 x 0.5 m")
             if old:
                 self.cfg.rooms[self.cfg.rooms.index(old)] = room
             else:
@@ -469,9 +471,9 @@ class Engine:
         with self.lock:
             room = self.cfg.room(room_id)
             if room is None:
-                raise ValueError(f"onbekende ruimte {room_id!r}")
+                raise ValueError(f"Unknown room {room_id!r}")
             if len(self.cfg.rooms) == 1:
-                raise ValueError("de laatste ruimte kan niet verwijderd worden")
+                raise ValueError("The last room cannot be deleted")
             self.cfg.rooms.remove(room)
             self.rooms.pop(room.id, None)
             self._refresh_floors()
@@ -488,7 +490,7 @@ class Engine:
                 if rid in self.rooms:
                     self.rooms[rid].activity.load(d)
         except (ValueError, KeyError) as e:
-            log.warning("kan activiteitskaart niet laden: %s", e)
+            log.warning("Could not load activity map: %s", e)
 
     def save_activity(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -507,7 +509,7 @@ class Engine:
     def _runtime(self, room_id: str) -> RoomRuntime:
         room = self.cfg.room(room_id)
         if room is None:
-            raise ValueError(f"onbekende ruimte {room_id!r}")
+            raise ValueError(f"Unknown room {room_id!r}")
         return self.rooms[room.id]
 
     # ---------------------------------------------------------- baselines
@@ -516,7 +518,7 @@ class Engine:
         if p.exists():
             try:
                 self._stored_baselines = json.loads(p.read_text())
-                log.info("baseline geladen voor %d links", len(self._stored_baselines))
+                log.info("Loaded baselines for %d links", len(self._stored_baselines))
             except ValueError:
                 self._stored_baselines = {}
 
@@ -549,7 +551,7 @@ class Engine:
             link = self.links.get((s.tx, s.rx))
             if link is None:
                 link = self.links[(s.tx, s.rx)] = self._new_link(s.tx, s.rx)
-                log.info("nieuwe link %s -> %s (%d subcarriers)", s.tx, s.rx, len(s.amplitude))
+                log.info("New link %s -> %s (%d subcarriers)", s.tx, s.rx, len(s.amplitude))
             link.add(s)
             self.node_seen[s.rx] = s.t
             if not s.from_ap:
@@ -561,20 +563,20 @@ class Engine:
             return None
         room = self.cfg.room(room_id)
         if room is None:
-            raise ValueError(f"onbekende ruimte {room_id!r}")
+            raise ValueError(f"Unknown room {room_id!r}")
         return set(self.cfg.room_positions(room))
 
     def start_calibration(self, duration_s: float = 30.0, room_id: str | None = None) -> None:
-        """Kalibreer de lege-ruimte baseline (alle ruimtes, of één ruimte)."""
+        """Calibrate the empty-room baseline for all rooms or one room."""
         with self.lock:
             macs = self._room_macs(room_id)
             for (tx, rx), l in self.links.items():
                 if macs is None or (tx in macs and rx in macs):
                     l.start_calibration()
-            # de timer start bij de volgende tick (met de klok van de tick)
+            # Start the timer on the next tick using its timestamp.
             self.calibration = {"duration": duration_s, "until": None, "room": room_id}
-            log.info("kalibratie gestart (%.0fs, %s) - zorg dat de ruimte leeg is",
-                     duration_s, room_id or "alle ruimtes")
+            log.info("Calibration started (%.0f s, %s). Keep the room empty.",
+                     duration_s, room_id or "all rooms")
 
     def _finish_calibration(self) -> None:
         ok = sum(l.finish_calibration() for l in self.links.values() if l._calib is not None)
@@ -584,13 +586,13 @@ class Engine:
         for rt in self.rooms.values():
             if room is None or rt.room.id == self.cfg.room(room).id:
                 rt.tracker.reset()
-        log.info("kalibratie klaar: %d links", ok)
+        log.info("Calibration complete: %d links", ok)
 
     def start_recording(self, label: str, duration_s: float = 15.0, room_id: str | None = None) -> None:
         if label not in POSTURES:
-            raise ValueError(f"onbekende houding {label!r}")
+            raise ValueError(f"Unknown posture {label!r}")
         if room_id and self.cfg.room(room_id) is None:
-            raise ValueError(f"onbekende ruimte {room_id!r}")
+            raise ValueError(f"Unknown room {room_id!r}")
         with self.lock:
             self.recording = {"label": label, "duration": duration_s, "until": None, "n": 0,
                               "room": self.cfg.room(room_id).id if room_id else None}
@@ -637,7 +639,7 @@ class Engine:
             rec = self.recording
             if now >= rec["until"]:
                 self.posture.save()
-                log.info("opname '%s' klaar: %d voorbeelden", rec["label"], rec["n"])
+                log.info("Recording '%s' complete: %d samples", rec["label"], rec["n"])
                 self.recording = None
             else:
                 cands = [t for rt in self.rooms.values() if rec["room"] in (None, rt.room.id)
@@ -652,7 +654,7 @@ class Engine:
             try:
                 self.save_activity()
             except OSError as e:
-                log.warning("kan activiteitskaart niet opslaan: %s", e)
+                log.warning("Could not save activity map: %s", e)
         return self.state
 
     # --------------------------------------------------------------- state

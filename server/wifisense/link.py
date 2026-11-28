@@ -1,14 +1,14 @@
-"""Per-link signaalverwerking: van ruwe CSI/RSSI naar een verstoringsscore.
+"""Compute a disturbance score from raw CSI and RSSI for each link.
 
-Een persoon in of nabij de lijn tussen zender en ontvanger verandert het kanaal
-op twee manieren:
+A person on or near the line between a transmitter and receiver changes
+the channel in two ways.
 
-* **beweging** -> de amplitude per subcarrier fluctueert snel (tijdsvariantie),
-* **aanwezigheid** (ook stilzittend) -> het gemiddelde amplitudeprofiel en de
-  RSSI wijken af van de lege-kamer baseline.
+* **Motion** causes rapid fluctuations in each subcarrier's amplitude over time.
+* **Presence** shifts the mean amplitude profile and RSSI away from the
+  empty-room baseline, even when the person stays still.
 
-Beide worden genormaliseerd tegen de baseline (z-score) zodat elke link een
-vergelijkbare score heeft.
+Normalize both effects against the baseline using z-scores so that scores
+are comparable across links.
 """
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ NOISE_Z = 2.0
 
 @dataclass
 class LinkFeatures:
-    motion: float       # tijdsvariantie (genormaliseerd)
-    profile: np.ndarray  # gemiddeld genormaliseerd amplitudeprofiel
+    motion: float        # Normalized variance over time
+    profile: np.ndarray  # Mean normalized amplitude profile
     rssi: float
     n: int
 
@@ -60,8 +60,8 @@ class Baseline:
 
 @dataclass
 class LinkScore:
-    motion: float   # >= 0, z-score van beweging
-    static: float   # >= 0, z-score van profielafwijking + RSSI-demping
+    motion: float   # >= 0, motion z-score
+    static: float   # >= 0, z-score of profile deviation plus RSSI attenuation
     total: float
 
 
@@ -84,9 +84,9 @@ class Link:
     count: int = 0
     rate_hz: float = 0.0
     from_ap: bool = False
-    # auto-baseline (zonder expliciete kalibratie)
+        # Automatic baseline used without explicit calibration
     _auto: list = field(default_factory=list)
-    # kalibratieverzameling
+        # Samples collected during calibration
     _calib: list | None = None
 
     @property
@@ -103,18 +103,18 @@ class Link:
         if self.n_sub is None:
             self.n_sub = len(amp)
         if len(amp) != self.n_sub:
-            return  # ander frametype (bijv. HT vs legacy); houd één formaat aan
+            return  # Stick to one frame format (e.g. HT or legacy).
         if self.n_sub == 1:
             profile = np.array([s.rssi], dtype=np.float32)
         else:
             if self.valid_mask is None:
-                # guard/null subcarriers hebben amplitude ~0
+                # Guard and null subcarriers have near-zero amplitude.
                 self.valid_mask = amp > 1.0
                 if self.valid_mask.sum() < 4:
                     self.valid_mask = None
                     return
             a = amp[self.valid_mask]
-            profile = (a / (a.mean() + EPS)).astype(np.float32)  # verwijdert AGC-versterking
+            profile = (a / (a.mean() + EPS)).astype(np.float32)  # Remove AGC gain.
         if self.last_t:
             dt = s.t - self.last_t
             if dt > 0:
@@ -136,8 +136,7 @@ class Link:
         if self.rssi_only:
             motion = float(R.std())
         else:
-            # gemiddelde tijdsstandaardafwijking over subcarriers, plus
-            # decorrelatie tussen opeenvolgende frames
+            # Average the temporal standard deviation across subcarriers.
             motion = float(P.std(axis=0).mean())
         return LinkFeatures(motion=motion, profile=P.mean(axis=0), rssi=float(R.mean()), n=len(rows))
 
@@ -150,11 +149,11 @@ class Link:
             s = 0.0
         else:
             s = (static_deviation(f.profile, b.profile) - b.static_mu) / max(b.static_sigma, EPS)
-        # demping van de RSSI (persoon in de directe lijn)
+        # RSSI attenuation from a person on the direct path.
         r = (b.rssi - f.rssi) / max(b.rssi_sigma, 0.5)
-        # logaritmische compressie: sterke links domineren niet, maar de
-        # verhouding tussen links (nodig voor houding) blijft behouden
-        # alleen afwijkingen boven de ruisvloer (NOISE_Z sigma) tellen mee
+        # Log compression limits the influence of strong links and preserves
+        # the ratios between links for posture estimation.
+        # Count only deviations above the noise floor (NOISE_Z standard deviations).
         motion = _compress(m - NOISE_Z)
         static = _compress(max(s - NOISE_Z, 0.0) + 0.5 * max(r - NOISE_Z, 0.0))
         return LinkScore(motion, static, motion + static)
@@ -175,12 +174,12 @@ class Link:
         return True
 
     def update_auto_baseline(self, f: LinkFeatures, sc: LinkScore, tick_hz: float, adapt_s: float) -> None:
-        """Zonder kalibratie: bouw een baseline uit de eerste ~30s en pas daarna
-        heel langzaam aan, alleen als de link rustig is."""
+        """Without explicit calibration, build a baseline from the first ~30 s
+        and then adjust it very slowly when the link is quiet."""
         if self.baseline is None:
             self._auto.append(f)
             if len(self._auto) >= max(10, int(30 * tick_hz)):
-                # neem de rustigste helft als 'leeg'
+                # Treat the quietest half as empty-room samples.
                 feats = sorted(self._auto, key=lambda x: x.motion)[: len(self._auto) // 2]
                 self.baseline = _baseline_from(feats, calibrated=False)
                 self._auto = []

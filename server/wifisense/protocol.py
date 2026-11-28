@@ -1,6 +1,6 @@
-"""Binair UDP-protocol tussen de ESP32 nodes en de server.
+"""Binary UDP protocol between the ESP32 nodes and the server.
 
-Moet gelijk blijven aan ``ws_pkt_hdr_t`` in firmware/main/main.c.
+Keep this protocol in sync with ``ws_pkt_hdr_t`` in firmware/main/main.c.
 """
 from __future__ import annotations
 
@@ -26,13 +26,13 @@ def mac_norm(mac: str) -> str:
 
 @dataclass(slots=True)
 class Sample:
-    """Eén meting op één link (zender -> ontvanger)."""
+    """One measurement on a transmitter-to-receiver link."""
 
     tx: str
     rx: str
-    t: float              # server-tijd (seconden, monotonic)
+    t: float              # Monotonic server time in seconds
     rssi: float
-    amplitude: np.ndarray  # amplitude per subcarrier (of 1 waarde voor RSSI-only bronnen)
+    amplitude: np.ndarray  # Amplitude per subcarrier, or one value for RSSI-only sources
     from_ap: bool = False
 
 
@@ -44,14 +44,14 @@ def parse_packet(data: bytes, t: float) -> Sample | None:
         return None
     raw = np.frombuffer(data, dtype=np.int8, count=csi_len - (csi_len % 2), offset=HEADER.size)
     iq = raw.astype(np.float32).reshape(-1, 2)
-    # ESP32 levert per subcarrier [imag, real]
+    # The ESP32 provides [imag, real] for each subcarrier.
     amplitude = np.hypot(iq[:, 0], iq[:, 1])
     return Sample(tx=mac_str(tx), rx=mac_str(rx), t=t, rssi=float(rssi),
                   amplitude=amplitude, from_ap=bool(flags & FLAG_FROM_AP))
 
 
 def build_packet(tx: str, rx: str, rssi: int, csi: np.ndarray, seq: int = 0, flags: int = 0) -> bytes:
-    """Bouw een pakket zoals de firmware dat doet (voor tests/simulatie)."""
+    """Build a firmware-format packet for tests and simulation."""
     txb = bytes(int(x, 16) for x in tx.split(":"))
     rxb = bytes(int(x, 16) for x in rx.split(":"))
     payload = np.asarray(csi, dtype=np.int8).tobytes()

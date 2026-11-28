@@ -1,16 +1,15 @@
-"""Home Assistant koppeling via MQTT (met auto-discovery).
+"""Integrate with Home Assistant via MQTT discovery.
 
-Structuur in Home Assistant:
-  * per ruimte een apparaat (met suggested_area = ruimtenaam) met aanwezigheid,
-    aantal personen, beweging, houdingen, zones en een kalibratieknop;
-  * per verdieping aanwezigheid + aantal personen;
-  * een "huis" apparaat met totalen.
+Each room has a device with presence, person count, motion, postures, zones,
+and a calibration button. The room name is its suggested_area.
+Each floor reports presence and person count. A house device reports totals.
 
-Topics:
-  <base>/status                      online/offline (LWT)
-  <base>/state                       totalen + per verdieping
-  <base>/room/<room_id>/state        per ruimte
-  <base>/cmd/calibrate               payload = seconden (alle ruimtes)
+MQTT topics
+
+  <base>/status                      Online/offline (LWT)
+  <base>/state                       House and per-floor totals
+  <base>/room/<room_id>/state        State for one room
+  <base>/cmd/calibrate               Duration in seconds for all rooms
   <base>/room/<room_id>/cmd/calibrate
 """
 from __future__ import annotations
@@ -49,7 +48,7 @@ class HomeAssistantMqtt:
         self.client.on_message = self._on_message
         self.client.on_disconnect = self._on_disconnect
         self.connected = False
-        self._topics: set[str] = set()      # gepubliceerde discovery-topics
+        self._topics: set[str] = set()      # Published discovery topics
 
     def T(self, key: str, **kw) -> str:
         return t(self.full.language, key, **kw)
@@ -57,7 +56,7 @@ class HomeAssistantMqtt:
     def start(self) -> None:
         self.client.connect_async(self.cfg.host, int(self.cfg.port), keepalive=30)
         self.client.loop_start()
-        log.info("MQTT verbinden met %s:%s", self.cfg.host, self.cfg.port)
+        log.info("Connecting to MQTT at %s:%s", self.cfg.host, self.cfg.port)
 
     def stop(self) -> None:
         if self.connected:
@@ -84,7 +83,7 @@ class HomeAssistantMqtt:
         self.client.publish(topic, json.dumps(payload), retain=True)
 
     def republish(self) -> None:
-        """Na wijzigingen in ruimtes/zones: discovery opnieuw en verwijderde entiteiten opruimen."""
+        """Republish discovery after room or zone changes and remove obsolete entities."""
         if self.connected:
             self._publish_discovery()
 
@@ -92,7 +91,7 @@ class HomeAssistantMqtt:
         self._new_topics: set[str] = set()
         self._publish_all()
         for stale in self._topics - self._new_topics:
-            self.client.publish(stale, "", retain=True)   # leeg = entiteit verwijderen in HA
+            self.client.publish(stale, "", retain=True)   # An empty payload removes the entity from Home Assistant.
         self._topics = self._new_topics
 
     def _publish_all(self) -> None:
@@ -166,10 +165,10 @@ class HomeAssistantMqtt:
     # ------------------------------------------------------------ callbacks
     def _on_connect(self, client, userdata, flags, reason_code, properties=None) -> None:
         if reason_code.is_failure:
-            log.error("MQTT verbinding geweigerd: %s", reason_code)
+            log.error("MQTT connection refused: %s", reason_code)
             return
         self.connected = True
-        log.info("MQTT verbonden")
+        log.info("Connected to MQTT")
         client.publish(f"{self.base}/status", "online", retain=True)
         self._publish_discovery()
         client.subscribe(f"{self.base}/cmd/#")
@@ -179,7 +178,7 @@ class HomeAssistantMqtt:
     def _on_message(self, client, userdata, msg) -> None:
         if msg.topic == f"{self.cfg.discovery_prefix}/status":
             if msg.payload == b"online":
-                self._publish_discovery()   # Home Assistant is herstart
+                self._publish_discovery()   # Home Assistant restarted.
             return
         parts = msg.topic[len(self.base) + 1:].split("/")
         room = parts[1] if parts[0] == "room" and len(parts) >= 4 else None
@@ -187,7 +186,7 @@ class HomeAssistantMqtt:
         try:
             self.on_command(cmd, room, msg.payload.decode())
         except Exception as e:  # noqa: BLE001
-            log.warning("commando %s mislukt: %s", cmd, e)
+            log.warning("Command %s failed: %s", cmd, e)
 
     def _on_disconnect(self, *args) -> None:
         self.connected = False

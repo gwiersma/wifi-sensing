@@ -1,13 +1,13 @@
-"""Houdingsschatting per persoon.
+"""Estimate posture for each person.
 
-Fysisch idee: een staand persoon blokkeert zowel lage (~0.5 m) als hoge
-(~1.5 m) links, een zittend persoon vooral lage en middelhoge links, een
-liggend persoon vrijwel alleen lage links. Bewegingsintensiteit en snelheid
-onderscheiden lopen van stilstaan.
+A standing person blocks low (~0.5 m) and high (~1.5 m) links. A seated person
+mostly blocks low and mid-height links, and a person lying down blocks almost
+exclusively low links. Motion intensity and speed distinguish walking from
+standing still.
 
-De heuristiek werkt direct, maar elke kamer is anders. Daarom kan je in de
-webinterface voorbeelden opnemen ("ik zit nu op de bank") waarmee een
-k-nearest-neighbours classifier wordt getraind die de heuristiek overschrijft.
+The heuristic works immediately. To adapt to a room, record examples in the
+web interface, such as sitting on a couch. These train a k-nearest-neighbors
+classifier that overrides the heuristic.
 """
 from __future__ import annotations
 
@@ -25,12 +25,12 @@ LEGACY_LABELS = {"lopend": "walking", "staand": "standing", "zittend": "sitting"
 
 @dataclass
 class PostureFeatures:
-    motion: float        # lokale bewegingsintensiteit
-    static: float        # lokale stilstaande verstoring
-    low: float           # verstoring op lage links nabij de persoon
-    high: float          # verstoring op hoge links nabij de persoon
-    speed: float         # m/s uit de tracker
-    has_height: bool     # zijn er zowel lage als hoge links in de buurt?
+    motion: float        # Local motion intensity
+    static: float        # Local disturbance from stationary presence
+    low: float           # Disturbance on nearby low links
+    high: float          # Disturbance on nearby high links
+    speed: float         # Tracker speed in m/s
+    has_height: bool     # Whether both low and high links are nearby
 
     @property
     def high_ratio(self) -> float:
@@ -56,8 +56,8 @@ def heuristic(f: PostureFeatures) -> tuple[str, float]:
         if r > 0.18:
             return "sitting", 0.55
         return "lying", 0.5 + min(0.4, (0.18 - r) * 2)
-    # geen hoogte-informatie: kleine bewegingen (gebaren, ademhaling) bij
-    # weinig verplaatsing duiden meestal op zitten
+    # Without height information, small movements such as gestures or breathing
+    # with little displacement usually indicate sitting.
     if f.motion > 1.5:
         return "standing", 0.35
     return "sitting", 0.35
@@ -79,7 +79,7 @@ class PostureModel:
         if self.path.exists():
             try:
                 data = json.loads(self.path.read_text())
-                # oudere versies sloegen Nederlandse labels op
+                # Older versions stored Dutch labels.
                 self.samples = [(LEGACY_LABELS.get(s["label"], s["label"]), s["x"])
                                 for s in data.get("samples", [])]
             except (ValueError, KeyError):
@@ -120,9 +120,9 @@ class PostureModel:
         self._X = (X - self._mu) / self._sd
         self._y = [l for l, _ in self.samples]
 
-    # ------------------------------------------------------------ predictie
+    # ------------------------------------------------------------ prediction
     def predict(self, f: PostureFeatures) -> tuple[str, float, str]:
-        """Geeft (houding, zekerheid, methode)."""
+        """Return (posture, confidence, method)."""
         with self.lock:
             if self._X is not None:
                 v = (f.vector() - self._mu) / self._sd

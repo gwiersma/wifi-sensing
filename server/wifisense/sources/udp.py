@@ -1,4 +1,4 @@
-"""Ontvangt CSI-pakketten van de ESP32 nodes."""
+"""Receive CSI packets from the ESP32 nodes."""
 from __future__ import annotations
 
 import asyncio
@@ -21,7 +21,7 @@ class _Proto(asyncio.DatagramProtocol):
         if s is None:
             self.bad += 1
             if self.bad in (1, 100, 10000):
-                log.warning("ongeldig pakket van %s (%d totaal)", addr[0], self.bad)
+                log.warning("Invalid packet from %s (%d total)", addr[0], self.bad)
             return
         self.sink(s)
 
@@ -30,5 +30,5 @@ async def start_udp(host: str, port: int, sink: Callable[[Sample], None]):
     loop = asyncio.get_running_loop()
     transport, _ = await loop.create_datagram_endpoint(
         lambda: _Proto(sink), local_addr=(host, port), allow_broadcast=True)
-    log.info("UDP CSI ontvanger luistert op %s:%d", host, port)
+    log.info("UDP CSI receiver listening on %s:%d", host, port)
     return transport

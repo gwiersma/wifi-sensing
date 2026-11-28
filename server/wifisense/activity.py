@@ -1,9 +1,9 @@
-"""Activiteitskaart per ruimte: waar bewegen, zitten en liggen mensen?
+"""Map where people move, sit, and lie down in each room.
 
-WiFi ziet geen muren of meubels, alleen veranderingen door mensen. Door bij te
-houden waar personen over langere tijd staan, zitten en liggen, ontstaat wel
-een kaart van hoe de ruimte gebruikt wordt. Daaruit stellen we zones voor
-(bijv. een plek waar vaak gezeten wordt = bank/stoel).
+WiFi sensing detects changes caused by people. Tracking where people stand,
+sit, and lie down over time shows how they use the room. The activity map
+suggests zones based on these patterns, such as a seating area where people
+often sit.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import numpy as np
 from .i18n import t
 from .posture import POSTURES
 
-# halfwaardetijd van de kaart: oude activiteit telt langzaam minder
+# Map half-life. Older activity gradually carries less weight.
 HALF_LIFE_S = 7 * 24 * 3600
 
 
@@ -43,13 +43,13 @@ class ActivityMap:
 
     def load(self, d: dict) -> None:
         if (d.get("nx"), d.get("ny")) != (self.nx, self.ny):
-            return  # afmetingen veranderd: opnieuw beginnen
+            return  # Start fresh when the dimensions change.
         for k, v in d.get("grids", {}).items():
             if k in self.grids:
                 self.grids[k] = np.asarray(v, float)
 
     def image(self) -> dict:
-        """Genormaliseerde kaart (0..255) per houding + totaal, voor de webinterface."""
+        """Return normalized maps (0–255) for each posture and the total for the web interface."""
         tot = self.total()
         vmax = max(float(tot.max()), 1e-9)
         out = {"nx": self.nx, "ny": self.ny}
@@ -59,7 +59,7 @@ class ActivityMap:
         return out
 
     def suggest_zones(self, min_area: float = 0.4, level: float = 0.35, lang: str = "en") -> list[dict]:
-        """Zoneplekken waar mensen lang verblijven (zitten/liggen/staan), als rechthoeken."""
+        """Suggest rectangular zones where people spend time sitting, lying, or standing."""
         still = self.total(("standing", "sitting", "lying"))
         if still.max() <= 0:
             return []
@@ -71,7 +71,7 @@ class ActivityMap:
                 continue
             stack, cells = [(j0, i0)], []
             seen[j0, i0] = True
-            while stack:   # flood fill van een aaneengesloten gebied
+            while stack:   # Flood fill a contiguous region.
                 j, i = stack.pop()
                 cells.append((j, i))
                 for dj, di in ((1, 0), (-1, 0), (0, 1), (0, -1)):
