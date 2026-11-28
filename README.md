@@ -142,6 +142,8 @@ Then, in the web UI:
 1. Enable MQTT in `config.yaml`, or set `MQTT_HOST`, `MQTT_USERNAME` and `MQTT_PASSWORD` in compose.
 2. Set `language: en | nl` for entity names.
 
+**Node offline alert** runs your notification action when a selected node stays offline for five minutes by default. Choose a different delay if needed. A node that comes back online before the delay expires cancels the alert. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Fnode_offline_alert.yaml)
+
 Devices appear under *Settings → Devices & services → MQTT*:
 
 | Device | Entities |

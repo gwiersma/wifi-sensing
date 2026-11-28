@@ -1,0 +1,47 @@
+blueprint:
+  name: WiFi Sensing node offline alert
+  description: Notify when a WiFi Sensing node stays offline. The notification action can use the node_name template variable.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    connectivity:
+      name: Node connectivity sensor
+      selector:
+        entity:
+          filter:
+            - integration: mqtt
+              domain: binary_sensor
+              device_class: connectivity
+              device:
+                manufacturer: wifisense
+    offline_delay:
+      name: Minutes offline before notifying
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 1440
+          step: 1
+          unit_of_measurement: min
+          mode: box
+    notification:
+      name: Notification action
+      selector:
+        action:
+
+variables:
+  node_entity: !input connectivity
+  node_name: "{{ state_attr(node_entity, 'friendly_name') or node_entity }}"
+triggers:
+  - trigger: state
+    entity_id: !input connectivity
+    to: "off"
+    for:
+      minutes: !input offline_delay
+conditions:
+  - condition: state
+    entity_id: !input connectivity
+    state: "off"
+actions: !input notification
+mode: single
