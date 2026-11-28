@@ -21,6 +21,7 @@ from ..protocol import Sample, build_packet, parse_packet
 log = logging.getLogger(__name__)
 
 N_SUB = 64
+BREATH_DEPTH = 0.04   # relative amplitude modulation by breathing at full influence
 NULL_SUB = {0, 1, 2, 3, 4, 5, 32, 59, 60, 61, 62, 63}
 
 # Vertical body extent in meters and motion activity for each posture
@@ -76,6 +77,7 @@ class SimPerson:
     until: float = 0.0
     present: bool = True
     phase: np.ndarray = field(default_factory=lambda: np.zeros(N_SUB))
+    breathing_bpm: float = 15.0   # breathing rate while not walking
 
     def step(self, dt: float, now: float, w: float, d: float) -> None:
         r = self.rng
@@ -123,6 +125,7 @@ class Simulator:
         for i in range(cfg.sources.simulator.persons):
             room = cfg.rooms[i % len(cfg.rooms)]
             p = SimPerson(i + 1, self.rng.uniform(1, room.width - 1), self.rng.uniform(1, room.depth - 1), self.rng)
+            p.breathing_bpm = float(self.rng.uniform(10, 20))
             # Keep the room empty for the first ~30 s to establish the automatic baseline.
             p.present, p.until = False, start + 35 + 8 * len(self.persons[room.id])
             self.persons[room.id].append(p)
@@ -151,7 +154,7 @@ class Simulator:
         vert = 1.0 if lo <= h <= hi else float(np.exp(-((h - hi if h > hi else lo - h) / 0.2) ** 2))
         return float(horiz * vert)
 
-    def sample(self, a: Node, b: Node, persons: list[SimPerson]) -> bytes:
+    def sample(self, a: Node, b: Node, persons: list[SimPerson], now: float = 0.0) -> bytes:
         prof, rssi0 = self._base(a.mac, b.mac)
         r = self.rng
         amp = prof.copy()
@@ -169,6 +172,11 @@ class Simulator:
             act = BODY[p.posture][2]
             pattern = np.sin(k * 0.21 + p.x * 3.1 + p.y * 2.3 + (p.id * 1.7))
             amp *= 1 + 0.22 * infl * pattern + 0.35 * infl * act * np.sin(p.phase)
+            if p.posture != "walking":
+                # Chest motion (~5 mm) changes path lengths slightly; each subcarrier
+                # sees it with its own sign and strength.
+                breath = np.sin(2 * np.pi * p.breathing_bpm / 60.0 * now + p.id)
+                amp *= 1 + BREATH_DEPTH * infl * breath * np.cos(k * 0.37 + p.id * 2.1)
             rssi -= 5.0 * bl
         amp *= r.uniform(0.9, 1.1)                       # AGC
         amp += r.normal(0, 0.6, N_SUB)
@@ -189,10 +197,11 @@ class Simulator:
             for a in nodes:
                 for b in nodes:
                     if a is not b:
-                        s = parse_packet(self.sample(a, b, persons), now)
+                        s = parse_packet(self.sample(a, b, persons, now), now)
                         if s:
                             self.sink(s)
-            self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.posture}
+            self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.posture,
+                                  "breathing_bpm": None if p.posture == "walking" else round(p.breathing_bpm, 1)}
                                  for p in persons if p.present])
 
     async def run(self) -> None:

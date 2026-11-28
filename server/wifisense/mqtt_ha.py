@@ -141,6 +141,11 @@ class HomeAssistantMqtt:
             "name": self.T("motion_level"), "state_topic": st, "state_class": "measurement",
             "icon": "mdi:motion-sensor", "entity_category": "diagnostic",
             "value_template": "{{ value_json.motion_level }}"})
+        self._entity("sensor", f"{k}_breathing_rate", dev, {
+            "name": self.T("breathing_rate"), "state_topic": st, "state_class": "measurement",
+            "icon": "mdi:lungs", "unit_of_measurement": "breaths/min",
+            # null while nobody is still or the signal is too weak -> HA shows "unknown"
+            "value_template": "{{ value_json.breathing_bpm }}"})
         self._entity("sensor", f"{k}_persons", dev, {
             "name": self.T("postures"), "state_topic": st, "icon": "mdi:human-greeting",
             "value_template": "{{ value_json.persons | map(attribute='posture') | join(', ') or '" + self.T("nobody") + "' }}",
@@ -204,6 +209,7 @@ class HomeAssistantMqtt:
         for r in state["rooms"]:
             payload = {
                 "presence": r["presence"], "count": r["count"], "motion_level": r["motion_level"],
+                "breathing_bpm": r.get("breathing_bpm"),
                 "floor": r["floor"], "postures": r["posture_counts"],
                 "persons": [{k: p[k] for k in ("id", "x", "y", "posture", "confidence")} for p in r["persons"]],
                 "zones": {z["name"]: {"count": z["count"], "occupied": z["occupied"]} for z in r["zones"]},

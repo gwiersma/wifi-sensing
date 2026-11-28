@@ -199,6 +199,13 @@ Simulation results for one room with 6 nodes
   down (only low links) is easily missed next to someone standing.
 - **Posture** is an estimate: train it per house. The skeletons in the UI are a
   *rendering* of the estimated posture, not measured joints.
+- **Breathing rate** is reported only for a person who is still (sitting,
+  lying, sleeping), from CSI amplitude in the 6–30 breaths/min band. It also
+  keeps a motionless person "present". In simulation the error is well under
+  1 breath/min, but the simulated chest motion is idealised; expect ±1–3
+  breaths/min at home, and nothing at all when two people share one spot (e.g.
+  one bed). **Not a medical device.** Heart rate is deliberately not derived
+  from WiFi: see the mmWave radar issue.
 - Real homes differ from simulation. Please share results from the test plan.
 
 ## Using a Linux WiFi adapter

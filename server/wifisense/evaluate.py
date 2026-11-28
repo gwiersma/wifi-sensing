@@ -41,6 +41,7 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
 
     stats: collections.Counter = collections.Counter()
     errors: list[float] = []
+    breath_errors: list[float] = []
     confusion: collections.Counter = collections.Counter()
     t, n = t0, 0
     calibrated = False
@@ -68,6 +69,12 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
                 d = [np.hypot(q["x"] - p.x, q["y"] - p.y) for q in room["persons"]]
                 j = int(np.argmin(d))
                 errors.append(d[j])
+                if d[j] < 1.0 and p.posture != "walking":
+                    est = room["persons"][j].get("breathing_bpm")
+                    stats["breath_n"] += 1
+                    if est is not None:
+                        stats["breath_reported"] += 1
+                        breath_errors.append(abs(est - p.breathing_bpm))
                 if d[j] < 1.0:
                     stats["posture_n"] += 1
                     stats["posture_ok"] += room["persons"][j]["posture"] == p.posture
@@ -80,6 +87,8 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
         "count_diff": {k[4:]: v / T for k, v in sorted(stats.items()) if k.startswith("diff")},
         "location_median_m": float(np.median(errors)) if errors else None,
         "posture": stats["posture_ok"] / max(stats["posture_n"], 1),
+        "breathing_reported": stats["breath_reported"] / max(stats["breath_n"], 1),
+        "breathing_median_error_bpm": float(np.median(breath_errors)) if breath_errors else None,
         "confusion": confusion,
     }
 
@@ -92,6 +101,9 @@ def _print(r: dict) -> None:
     print(f"count exactly right  {r['count_exact']:.0%}   (deviation: {diffs})")
     print(f"median position error {loc}")
     print(f"posture correct      {r['posture']:.0%}")
+    be = r["breathing_median_error_bpm"]
+    print(f"breathing reported   {r['breathing_reported']:.0%} of still-person ticks, "
+          f"median error {'–' if be is None else f'{be:.1f} breaths/min'}")
     print("confusion (row = actual, column = detected):")
     print("            " + " ".join(f"{p:>8}" for p in POSTURES))
     for a in POSTURES:

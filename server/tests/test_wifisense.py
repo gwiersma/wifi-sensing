@@ -396,3 +396,60 @@ def test_language_and_legacy_posture_labels(house, tmp_path):
     f = tmp_path / "samples.json"
     f.write_text(_j.dumps({"samples": [{"label": "zittend", "x": [0] * 7}, {"label": "staand", "x": [1] * 7}]}))
     assert PostureModel(f).counts() == {"sitting": 1, "standing": 1}
+
+
+# -------------------------------------------------------------- breathing
+def _breathing_run(tmp_path, posture=None, bpm=15.0, seconds=60):
+    cfg = Config.model_validate({
+        "data_dir": str(tmp_path),
+        "sources": {"simulator": {"enabled": True, "persons": 1}},
+        "rooms": [{"name": "Kamer", "width": 5, "depth": 4}],
+    })
+    prepare_config(cfg)
+    eng = Engine(cfg)
+    t0 = 1000.0
+    sim = Simulator(cfg, eng.ingest, lambda r, p: None, seed=11, start=t0)
+    p = sim.persons["kamer"][0]
+    p.until = 1e12
+    _run(cfg, sim, eng, t0, 30, calibrate_at=t0 + 3)       # empty room, calibrate
+    if posture:
+        _freeze(p, 2.5, 2.0, posture)
+        p.breathing_bpm = bpm
+    states = _run(cfg, sim, eng, t0 + 30, seconds)
+    return [s["rooms"][0] for s in states]
+
+
+def test_breathing_rate_of_still_person(tmp_path):
+    rooms = _breathing_run(tmp_path, "sitting", bpm=15.0)
+    late = rooms[-40:]                                       # last 10 s
+    rates = [r["breathing_bpm"] for r in late if r["breathing_bpm"] is not None]
+    assert len(rates) > 0.8 * len(late)
+    assert abs(float(np.median(rates)) - 15.0) <= 2.0
+    assert all(r["presence"] for r in late)
+
+
+def test_no_breathing_for_moving_person_or_empty_room(tmp_path):
+    moving = _breathing_run(tmp_path / "a", "walking")[-40:]
+    assert sum(r["breathing_bpm"] is not None for r in moving) <= 0.1 * len(moving)
+    empty = _breathing_run(tmp_path / "b", None)[-40:]
+    assert all(r["breathing_bpm"] is None for r in empty)
+    assert not any(r["presence"] for r in empty)
+
+
+def test_breathing_in_home_assistant(house):
+    from wifisense.mqtt_ha import HomeAssistantMqtt
+    cfg, eng, sim, t0 = house
+    published = {}
+
+    class FakeClient:
+        def publish(self, topic, payload=None, retain=False):
+            published[topic] = payload
+
+    ha = HomeAssistantMqtt(cfg, lambda *a: None)
+    ha.client, ha.connected = FakeClient(), True
+    ha._publish_discovery()
+    conf = json.loads(next(v for k, v in published.items() if k.endswith("/woonkamer_breathing_rate/config")))
+    assert conf["unit_of_measurement"] == "breaths/min"
+    _run(cfg, sim, eng, t0, 3)
+    ha.publish(eng.state)
+    assert "breathing_bpm" in json.loads(published["wifisense/room/woonkamer/state"])
