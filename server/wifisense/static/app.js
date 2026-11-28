@@ -357,7 +357,7 @@ function renderPlan(st) {
       g += `</g><path class="room-outline" d="${outline}"/>`;
       if (editable && selected && !roomEd.drawing && !roomEd.drawingRoom) g += planBoxes(r);
       g += planZones(r, editable);
-      if (showActivity) g += activityZoneMarkup(r);
+      if (showActivity) g += `<g clip-path="url(#${clip})">${activityZoneMarkup(r)}</g>`;
       if (showLinks) g += planLinks(r, nodes, linkScore);
       g += sharedWallLines(r);
       for (const n of nodes) {

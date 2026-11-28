@@ -805,7 +805,7 @@ function canPlaceActivityZone(room, zone) {
 
 function activityZoneMarkup(room) {
   const drag = roomEd.drag?.kind === "activity-zone" && roomEd.drag.id === room.id ? roomEd.drag : null;
-  const movable = !ui.editing && !roomEd.drawing && !roomEd.drawingRoom && !roomEd.busy && !roomEd.resetting;
+  const movable = !ui.editing && !ui.layoutBusy && !roomEd.drawing && !roomEd.drawingRoom && !roomEd.busy && !roomEd.resetting;
   return (drag?.zones ?? roomSuggestions(room)).filter(({ zone }) => !hasSuggestion(room, zone)).map(({ key, zone }) => {
     const moving = drag?.key === key;
     const position = moving && drag.preview ? drag.preview : zone;
