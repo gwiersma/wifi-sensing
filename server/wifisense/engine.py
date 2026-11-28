@@ -13,6 +13,7 @@ import numpy as np
 
 from .config import Area, Config, Floor, Node, Room
 from .activity import ActivityMap
+from .breathing import estimate, link_series
 from .i18n import t as tr
 from .link import Baseline, Link, LinkFeatures, LinkScore
 from .posture import POSTURES, PostureFeatures, PostureModel, features_dict
@@ -41,6 +42,9 @@ class Track:
     method: str = "heuristiek"
     features: dict = field(default_factory=dict)
     pf: PostureFeatures | None = None
+    breathing_bpm: float | None = None
+    breathing_conf: float = 0.0
+    still_since: float | None = None
 
     @property
     def speed(self) -> float:
@@ -127,6 +131,11 @@ class RoomRuntime:
         self.count = 0
         self.motion_level = 0.0
         self.activity = ActivityMap(room.width, room.depth)
+        self.breathing_bpm: float | None = None
+        self.breathing_conf = 0.0
+        self._breath_at = 0.0
+        self._room_breath_at = 0.0
+        self._room_still_since = 0.0
         self._last_t: float | None = None
 
     @property
@@ -134,7 +143,7 @@ class RoomRuntime:
         return self.cfg.room_positions(self.room)
 
     def process(self, now: float, scores: dict[tuple, LinkScore], posture: PostureModel,
-                calibrating: bool) -> None:
+                calibrating: bool, links: dict | None = None) -> None:
         det = self.cfg.detection
         pos = self.positions
         candidates = [k for k in scores if k[0] in pos and k[1] in pos]
@@ -170,9 +179,16 @@ class RoomRuntime:
                 self.activity.add(t.x, t.y, t.posture, dt)
 
         # Apply presence hysteresis when people are detected or many links are strongly disturbed.
+        if any(scores[k].motion > 2.0 for k in self.keys) or any(t.speed > 0.2 for t in self.tracks):
+            self._room_still_since = now
+        if links is not None and not calibrating:
+            self._update_breathing(now, links, pos)
+
         room_scores = [scores[k].total for k in self.keys]
         strong = sum(1 for s in room_scores if s > 3.0)
-        evidence = bool(self.tracks) or (room_scores and strong >= max(2, len(room_scores) // 4))
+        # Breathing is the strongest proof that a motionless person is still there.
+        evidence = (bool(self.tracks) or (room_scores and strong >= max(2, len(room_scores) // 4))
+                    or self.breathing_bpm is not None)
         if evidence and not calibrating:
             self.last_evidence = now
         self.presence = self.last_evidence > 0 and (now - self.last_evidence) < det.person_hold_s
@@ -192,6 +208,59 @@ class RoomRuntime:
         if 0 < len(r.nodes) < 3:
             out.append(tr(lang, "warn.few_nodes"))
         return out
+
+    # ------------------------------------------------------------ breathing
+    def _update_breathing(self, now: float, links: dict, pos: dict) -> None:
+        """Estimate breathing per still person, and room-wide when nobody is tracked."""
+        det = self.cfg.detection
+        if now - self._breath_at < det.breathing_interval_s:
+            return
+        self._breath_at = now
+        thr = det.breathing_min_confidence
+
+        min_window = 20.0
+
+        def run(weighted_keys, still_for):
+            # Only analyse the period since the last movement: walking before it
+            # (or someone leaving) would otherwise dominate or fake the spectrum.
+            window = min(det.breathing_window_s, still_for)
+            if window < min_window:
+                return None
+            series = [(link_series(links[k].samples, now, window), w)
+                      for k, w in weighted_keys if k in links]
+            return estimate([(x, w) for x, w in series if x is not None])
+
+        best = None
+        for t in self.tracks:
+            if t.speed > 0.2 or t.posture == "walking":
+                t.breathing_bpm, t.breathing_conf, t.still_since = None, 0.0, None
+                continue
+            if t.still_since is None:
+                t.still_since = now
+            near = []
+            for k in self.keys:
+                a, b = pos[k[0]], pos[k[1]]
+                w = self.tomo.link_proximity((a.x, a.y), (b.x, b.y), (t.x, t.y), sigma=0.6)
+                if w > 0.2:
+                    near.append((k, w))
+            est = run(near, now - t.still_since) if near else None
+            if est is None or est.confidence < thr:
+                t.breathing_bpm, t.breathing_conf = None, est.confidence if est else 0.0
+                continue
+            t.breathing_bpm = est.bpm if t.breathing_bpm is None else 0.6 * t.breathing_bpm + 0.4 * est.bpm
+            t.breathing_conf = est.confidence
+            if best is None or t.breathing_conf > best[1]:
+                best = (t.breathing_bpm, t.breathing_conf)
+
+        # A room that has been empty for a while only needs an occasional check.
+        room_check_due = self.presence or now - self._room_breath_at >= 5 * det.breathing_interval_s
+        if best is None and room_check_due and not any(t.speed > 0.2 for t in self.tracks):
+            self._room_breath_at = now
+            # Nobody tracked (or tracks without breathing): look at the whole room.
+            est = run([(k, 1.0) for k in self.keys], now - self._room_still_since) if self.keys else None
+            if est is not None and est.confidence >= thr:
+                best = (est.bpm, est.confidence)
+        self.breathing_bpm, self.breathing_conf = best if best else (None, 0.0)
 
     def _exclusion_rects_key(self) -> tuple:
         r = self.room
@@ -253,6 +322,8 @@ class RoomRuntime:
             "id": t.id, "label": f"Persoon {t.id}", "x": round(t.x, 2), "y": round(t.y, 2),
             "posture": t.posture, "confidence": round(t.confidence, 2), "method": t.method,
             "speed": round(t.speed, 2), "vx": round(t.vx, 2), "vy": round(t.vy, 2),
+            "breathing_bpm": None if t.breathing_bpm is None else round(t.breathing_bpm, 1),
+            "breathing_confidence": round(t.breathing_conf, 2),
             "strength": round(t.strength, 2), "features": t.features,
         } for t in sorted(self.tracks, key=lambda t: t.id)]
         zones = []
@@ -265,6 +336,8 @@ class RoomRuntime:
             "id": r.id, "name": r.name, "floor": r.floor,
             "width": r.width, "depth": r.depth, "plan_x": r.plan_x, "plan_y": r.plan_y,
             "presence": self.presence, "count": self.count, "motion_level": round(self.motion_level, 2),
+            "breathing_bpm": None if self.breathing_bpm is None else round(self.breathing_bpm, 1),
+            "breathing_confidence": round(self.breathing_conf, 2),
             "persons": persons,
             "posture_counts": {p: sum(1 for x in persons if x["posture"] == p) for p in POSTURES},
             "zones": zones,
@@ -536,7 +609,7 @@ class Engine:
         self._stored_baselines = out
 
     def _new_link(self, tx: str, rx: str) -> Link:
-        link = Link(tx, rx, buffer_s=max(6.0, self.det.window_s * 2))
+        link = Link(tx, rx, buffer_s=max(6.0, self.det.window_s * 2, self.det.breathing_window_s + 5))
         stored = self._stored_baselines.get(f"{tx}>{rx}")
         if stored:
             link.n_sub = stored.get("n_sub")
@@ -633,7 +706,7 @@ class Engine:
             self._finish_calibration()
 
         for rt in self.rooms.values():
-            rt.process(now, scores, self.posture, calibrating)
+            rt.process(now, scores, self.posture, calibrating, self.links)
 
         if self.recording:
             rec = self.recording

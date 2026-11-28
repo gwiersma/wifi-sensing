@@ -178,6 +178,9 @@ class Detection(BaseModel):
     high_link_min_height: float = 1.2 # Minimum average height for a high link
     baseline_adapt_s: float = 900.0   # Slow adjustment of the empty-room baseline
     knn_k: int = 5
+    breathing_window_s: float = 40.0       # history used for the breathing spectrum
+    breathing_min_confidence: float = 0.4  # below this no breathing rate is reported
+    breathing_interval_s: float = 1.0      # how often breathing is (re)estimated
 
 
 class Mqtt(BaseModel):
