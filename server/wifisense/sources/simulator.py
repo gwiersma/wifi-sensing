@@ -1,0 +1,207 @@
+"""Simulator: genereert realistische CSI-pakketten voor een kamer met mensen.
+
+Handig om de container, Home Assistant-koppeling en webinterface te testen
+zonder hardware. De pakketten gaan door exact dezelfde parser als echte
+ESP32-pakketten.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import zlib
+from dataclasses import dataclass, field
+from typing import Callable
+
+import numpy as np
+
+from ..config import Config, Node
+from ..protocol import Sample, build_packet, parse_packet
+
+log = logging.getLogger(__name__)
+
+N_SUB = 64
+NULL_SUB = {0, 1, 2, 3, 4, 5, 32, 59, 60, 61, 62, 63}
+
+# verticaal bereik van het lichaam per houding (meter) en bewegingsactiviteit
+BODY = {"lopend": (0.0, 1.8, 1.0), "staand": (0.0, 1.8, 0.25),
+        "zittend": (0.0, 1.25, 0.15), "liggend": (0.3, 0.75, 0.06)}
+
+NODE_LAYOUT = [
+    # lage nodes (stopcontacthoogte) en hoge nodes (plank/kast) om en om
+    ("laag-1", 0.0, 0.0, 0.5),
+    ("hoog-1", 1.0, 0.0, 1.7),
+    ("laag-2", 1.0, 0.5, 0.5),
+    ("hoog-2", 1.0, 1.0, 1.7),
+    ("laag-3", 0.0, 1.0, 0.5),
+    ("hoog-3", 0.0, 0.5, 1.7),
+]
+
+SIM_MAC_PREFIX = "02:51"
+
+# demo-huis als er geen ruimtes met nodes geconfigureerd zijn
+DEMO_ROOMS = [
+    {"name": "Woonkamer", "floor": "Begane grond", "width": 6.0, "depth": 4.5, "plan_x": 0, "plan_y": 0,
+     "zones": [{"name": "Bank", "x": 0.3, "y": 2.8, "width": 2.5, "depth": 1.4}]},
+    {"name": "Keuken", "floor": "Begane grond", "width": 3.5, "depth": 4.5, "plan_x": 6.0, "plan_y": 0},
+    {"name": "Slaapkamer", "floor": "Eerste verdieping", "width": 4.0, "depth": 3.5, "plan_x": 0, "plan_y": 0,
+     "zones": [{"name": "Bed", "x": 1.0, "y": 1.0, "width": 2.0, "depth": 1.6}]},
+]
+
+
+def default_nodes(width: float, depth: float, room_index: int = 0, prefix: str = "sim") -> list[Node]:
+    return [Node(id=f"{prefix}-{i}", mac=f"{SIM_MAC_PREFIX}:{room_index:02x}:00:00:{j + 1:02x}",
+                 x=fx * width, y=fy * depth, z=z)
+            for j, (i, fx, fy, z) in enumerate(NODE_LAYOUT)]
+
+
+def prepare_config(cfg: Config) -> None:
+    """Vul een demo-huis en/of simulatienodes aan waar de config die mist."""
+    if not cfg.rooms_configured:   # geen ruimtes geconfigureerd -> demo-huis
+        demo = Config.model_validate({"rooms": DEMO_ROOMS})
+        cfg.rooms, cfg.floors = demo.rooms, demo.floors
+    for i, r in enumerate(cfg.rooms):
+        if not r.nodes:
+            r.nodes = default_nodes(r.width, r.depth, i, prefix=r.id)
+
+
+@dataclass
+class SimPerson:
+    id: int
+    x: float
+    y: float
+    rng: np.random.Generator
+    posture: str = "lopend"
+    target: tuple[float, float] | None = None
+    until: float = 0.0
+    present: bool = True
+    phase: np.ndarray = field(default_factory=lambda: np.zeros(N_SUB))
+
+    def step(self, dt: float, now: float, w: float, d: float) -> None:
+        r = self.rng
+        if not self.present:
+            if now > self.until:
+                self.present, self.x, self.y = True, 0.3, d / 2  # komt binnen door de deur
+                self._new_target(now, w, d)
+            return
+        if self.posture == "lopend" and self.target:
+            tx, ty = self.target
+            dx, dy = tx - self.x, ty - self.y
+            dist = np.hypot(dx, dy)
+            if dist < 0.1:
+                if r.random() < 0.12:     # verlaat de kamer
+                    self.present, self.until = False, now + r.uniform(10, 30)
+                    return
+                self.posture = r.choice(["staand", "zittend", "zittend", "liggend"])
+                self.until = now + r.uniform(15, 45)
+                self.target = None
+            else:
+                v = 0.8
+                self.x += dx / dist * min(v * dt, dist)
+                self.y += dy / dist * min(v * dt, dist)
+        elif now > self.until:
+            self._new_target(now, w, d)
+        self.phase += r.normal(0, BODY[self.posture][2] * 0.8, N_SUB) * dt * 10
+
+    def _new_target(self, now, w, d):
+        self.posture = "lopend"
+        self.target = (self.rng.uniform(0.5, w - 0.5), self.rng.uniform(0.5, d - 0.5))
+
+
+class Simulator:
+    """Simuleert alle ruimtes; personen blijven in hun eigen ruimte maar gaan
+    af en toe weg en komen terug."""
+
+    def __init__(self, cfg: Config, sink: Callable[[Sample], None],
+                 truth: Callable[[str, list[dict]], None], seed: int = 1, start: float | None = None):
+        self.cfg = cfg
+        self.sink = sink
+        self.truth = truth
+        self.rng = np.random.default_rng(seed)
+        start = time.monotonic() if start is None else start
+        self.persons: dict[str, list[SimPerson]] = {r.id: [] for r in cfg.rooms}
+        for i in range(cfg.sources.simulator.persons):
+            room = cfg.rooms[i % len(cfg.rooms)]
+            p = SimPerson(i + 1, self.rng.uniform(1, room.width - 1), self.rng.uniform(1, room.depth - 1), self.rng)
+            # eerst ~30s een lege ruimte, zodat de automatische baseline klopt
+            p.present, p.until = False, start + 35 + 8 * len(self.persons[room.id])
+            self.persons[room.id].append(p)
+        self._profiles: dict[tuple[str, str], tuple[np.ndarray, float]] = {}
+
+    def _base(self, tx: str, rx: str) -> tuple[np.ndarray, float]:
+        key = (tx, rx)
+        if key not in self._profiles:
+            r = np.random.default_rng(zlib.crc32(f"{tx}{rx}".encode()))
+            k = np.arange(N_SUB)
+            prof = 22 + 7 * np.sin(k * r.uniform(0.05, 0.3) + r.uniform(0, 6)) \
+                + 4 * np.sin(k * r.uniform(0.3, 0.9) + r.uniform(0, 6))
+            prof[list(NULL_SUB)] = 0
+            self._profiles[key] = (prof, r.uniform(-62, -45))
+        return self._profiles[key]
+
+    @staticmethod
+    def _block(a: Node, b: Node, p: SimPerson) -> float:
+        """Hoeveel blokkeert persoon p de link a-b (0..1)."""
+        ax, ay, bx, by = a.x, a.y, b.x, b.y
+        dist = max(np.hypot(bx - ax, by - ay), 0.1)
+        excess = np.hypot(p.x - ax, p.y - ay) + np.hypot(p.x - bx, p.y - by) - dist
+        horiz = np.exp(-(excess / 0.25) ** 2)
+        lo, hi, _ = BODY[p.posture]
+        h = (a.z + b.z) / 2
+        vert = 1.0 if lo <= h <= hi else float(np.exp(-((h - hi if h > hi else lo - h) / 0.2) ** 2))
+        return float(horiz * vert)
+
+    def sample(self, a: Node, b: Node, persons: list[SimPerson]) -> bytes:
+        prof, rssi0 = self._base(a.mac, b.mac)
+        r = self.rng
+        amp = prof.copy()
+        rssi = rssi0 + r.normal(0, 0.7)
+        k = np.arange(N_SUB)
+        for p in persons:
+            if not p.present:
+                continue
+            bl = self._block(a, b, p)
+            # ook buiten de directe lijn een klein multipath-effect
+            near = 0.15 * np.exp(-np.hypot(p.x - (a.x + b.x) / 2, p.y - (a.y + b.y) / 2) / 1.5)
+            infl = bl + near
+            if infl < 1e-3:
+                continue
+            act = BODY[p.posture][2]
+            pattern = np.sin(k * 0.21 + p.x * 3.1 + p.y * 2.3 + (p.id * 1.7))
+            amp *= 1 + 0.22 * infl * pattern + 0.35 * infl * act * np.sin(p.phase)
+            rssi -= 5.0 * bl
+        amp *= r.uniform(0.9, 1.1)                       # AGC
+        amp += r.normal(0, 0.6, N_SUB)
+        amp[list(NULL_SUB)] = 0
+        amp = np.clip(amp, 0, 120)
+        ph = r.uniform(0, 2 * np.pi, N_SUB)
+        iq = np.empty(N_SUB * 2)
+        iq[0::2] = amp * np.sin(ph)   # imag
+        iq[1::2] = amp * np.cos(ph)   # real
+        return build_packet(a.mac, b.mac, int(np.clip(rssi, -100, -10)), np.round(iq).clip(-127, 127))
+
+    def step(self, now: float, dt: float) -> None:
+        for room in self.cfg.rooms:
+            persons = self.persons[room.id]
+            for p in persons:
+                p.step(dt, now, room.width, room.depth)
+            nodes = [n for n in room.nodes if n.mac.startswith(SIM_MAC_PREFIX)]
+            for a in nodes:
+                for b in nodes:
+                    if a is not b:
+                        s = parse_packet(self.sample(a, b, persons), now)
+                        if s:
+                            self.sink(s)
+            self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.posture}
+                                 for p in persons if p.present])
+
+    async def run(self) -> None:
+        rate = self.cfg.sources.simulator.rate_hz
+        log.info("simulator actief: %d personen in %d ruimtes, %.0f Hz",
+                 sum(map(len, self.persons.values())), len(self.cfg.rooms), rate)
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(1.0 / rate)
+            now = time.monotonic()
+            self.step(now, now - last)
+            last = now

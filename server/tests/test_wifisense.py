@@ -1,0 +1,303 @@
+import json
+import struct
+
+import numpy as np
+import pytest
+
+from wifisense.config import Config
+from wifisense.engine import Engine
+from wifisense.protocol import build_packet, parse_packet
+from wifisense.sources.monitor import parse_radiotap, transmitter
+from wifisense.sources.simulator import Simulator, prepare_config
+
+
+# ---------------------------------------------------------------- protocol
+def test_packet_roundtrip():
+    iq = np.array([3, 4] * 64, dtype=np.int8)       # imag=3, real=4 -> amplitude 5
+    pkt = build_packet("aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02", -55, iq, flags=1)
+    s = parse_packet(pkt, 1.0)
+    assert s.tx == "aa:bb:cc:dd:ee:01" and s.rx == "aa:bb:cc:dd:ee:02"
+    assert s.rssi == -55 and s.from_ap
+    assert len(s.amplitude) == 64 and np.allclose(s.amplitude, 5.0)
+
+
+def test_header_matches_firmware_struct_size():
+    # ws_pkt_hdr_t in firmware/main/main.c is 30 bytes (packed)
+    from wifisense.protocol import HEADER
+    assert HEADER.size == 30
+
+
+@pytest.mark.parametrize("data", [b"", b"XXXX" + bytes(40), build_packet("00:00:00:00:00:01", "00:00:00:00:00:02", -50, [1, 2])[:-1]])
+def test_bad_packets_rejected(data):
+    assert parse_packet(data, 0) is None
+
+
+# ----------------------------------------------------------------- monitor
+def test_radiotap_rssi_and_transmitter():
+    # radiotap: flags(bit1) + rate(bit2) + channel(bit3) + antsignal(bit5)
+    present = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5)
+    body = struct.pack("<BB", 0x10, 0x0c) + struct.pack("<HH", 2437, 0x00a0) + struct.pack("<b", -61)
+    rt = struct.pack("<BBHI", 0, 0, 8 + len(body), present) + body
+    hdr80211 = bytes([0xd0, 0x00, 0, 0]) + bytes.fromhex("ffffffffffff") + bytes.fromhex("aabbcc000001") + bytes(6) + bytes(2)
+    rssi, rt_len = parse_radiotap(rt + hdr80211)
+    assert rssi == -61 and rt_len == len(rt)
+    assert transmitter(rt + hdr80211, rt_len) == "aa:bb:cc:00:00:01"
+
+
+# ------------------------------------------------------------------ config
+def test_single_room_compat_and_floors():
+    cfg = Config.model_validate({
+        "room": {"name": "Kamer", "width": 3, "depth": 3},
+        "nodes": [{"id": "a", "mac": "AA-BB-CC-00-00-01", "x": 0, "y": 0}],
+    })
+    assert len(cfg.rooms) == 1 and cfg.rooms[0].nodes[0].mac == "aa:bb:cc:00:00:01"
+    assert cfg.floors[0].name == "Begane grond"
+
+
+def test_multi_floor_and_shared_node():
+    cfg = Config.model_validate({"rooms": [
+        {"name": "Woonkamer", "floor": "Begane grond", "nodes": [{"id": "x", "mac": "aa:aa:aa:aa:aa:01", "x": 5, "y": 2}]},
+        {"name": "Keuken", "floor": "Begane grond", "nodes": [{"id": "x", "mac": "aa:aa:aa:aa:aa:01", "x": 0, "y": 2}]},
+        {"name": "Slaapkamer", "floor": "Eerste verdieping"},
+    ], "floors": [{"name": "Eerste verdieping", "level": 1}]})
+    assert [(f.name, f.level) for f in cfg.floors] == [("Begane grond", 0), ("Eerste verdieping", 1)]
+    assert len(cfg.all_positions()["aa:aa:aa:aa:aa:01"]) == 2
+    with pytest.raises(ValueError):
+        Config.model_validate({"rooms": [{"name": "A"}, {"name": "A"}]})
+
+
+# ------------------------------------------------------------------ engine
+def _run(cfg, sim, eng, t0, seconds, rate=20, tick_hz=4, calibrate_at=None):
+    t, n = t0, 0
+    dt = 1 / rate
+    states = []
+    while t < t0 + seconds:
+        t += dt
+        n += 1
+        sim.step(t, dt)
+        if calibrate_at is not None and abs(t - calibrate_at) < dt / 2:
+            eng.start_calibration(20)
+        if n % (rate // tick_hz) == 0:
+            states.append(eng.tick(t))
+    return states
+
+
+@pytest.fixture
+def house(tmp_path):
+    cfg = Config.model_validate({
+        "data_dir": str(tmp_path),
+        "sources": {"simulator": {"enabled": True, "persons": 1}},
+        "rooms": [{"name": "Woonkamer", "floor": "Begane grond", "width": 5, "depth": 4},
+                  {"name": "Slaapkamer", "floor": "Eerste verdieping", "width": 4, "depth": 3.5}],
+    })
+    prepare_config(cfg)
+    eng = Engine(cfg)
+    t0 = 1000.0
+    sim = Simulator(cfg, eng.ingest, lambda r, p: eng.sim_truth.__setitem__(r, p), seed=3, start=t0)
+    return cfg, eng, sim, t0
+
+
+def test_detects_person_in_correct_room_only(house):
+    cfg, eng, sim, t0 = house
+    # de enige persoon hoort bij de woonkamer en komt na ~35 s binnen
+    states = _run(cfg, sim, eng, t0, 120, calibrate_at=t0 + 5)
+    assert all(l["calibrated"] for l in states[-1]["links"])
+    late = states[-120:]   # laatste 30 s
+    rooms = {r["id"]: r for r in late[-1]["rooms"]}
+    truth = [p for p in sim.persons["woonkamer"] if p.present]
+    woon = [s for s in late for r in s["rooms"] if r["id"] == "woonkamer"]
+    slaap = [s for s in late for r in s["rooms"] if r["id"] == "slaapkamer"]
+    assert truth, "simulatiepersoon zou aanwezig moeten zijn"
+    assert sum(r["presence"] for s in woon for r in s["rooms"] if r["id"] == "woonkamer") > 0.8 * len(woon)
+    assert sum(r["presence"] for s in slaap for r in s["rooms"] if r["id"] == "slaapkamer") == 0
+    # positie binnen ~1 m van de werkelijkheid
+    persons = rooms["woonkamer"]["persons"]
+    assert persons
+    p = truth[0]
+    assert min(np.hypot(q["x"] - p.x, q["y"] - p.y) for q in persons) < 1.0
+    # huis- en verdiepingstotalen
+    st = late[-1]
+    assert st["presence"] and st["count"] >= 1
+    floors = {f["name"]: f for f in st["floors"]}
+    assert floors["Begane grond"]["presence"] and not floors["Eerste verdieping"]["presence"]
+
+
+def test_baseline_persisted(house, tmp_path):
+    cfg, eng, sim, t0 = house
+    _run(cfg, sim, eng, t0, 30, calibrate_at=t0 + 5)
+    data = json.loads((tmp_path / "baseline.json").read_text())
+    assert len(data) == len(eng.links) == 6 * 5 * 2
+    eng2 = Engine(cfg)
+    assert eng2._stored_baselines.keys() == data.keys()
+
+
+# --------------------------------------------------------------------- web
+def test_web_api(house):
+    from fastapi.testclient import TestClient
+    from wifisense.web import Hub, create_app
+    cfg, eng, sim, t0 = house
+    _run(cfg, sim, eng, t0, 5)
+    client = TestClient(create_app(eng, Hub()))
+    assert client.get("/").status_code == 200
+    st = client.get("/api/state").json()
+    assert {r["id"] for r in st["rooms"]} == {"woonkamer", "slaapkamer"}
+    assert client.post("/api/calibrate", json={"room": "slaapkamer", "duration": 10}).status_code == 200
+    assert client.post("/api/calibrate", json={"room": "bestaat-niet"}).status_code == 400
+    assert client.post("/api/training/record", json={"label": "vliegend"}).status_code == 400
+    lay = client.get("/api/rooms/slaapkamer/layout").json()
+    lay["nodes"][0]["x"] = 1.23
+    assert client.put("/api/rooms/slaapkamer/layout", json=lay).status_code == 200
+    assert cfg.room("slaapkamer").nodes[0].x == 1.23
+    with client.websocket_connect("/ws") as ws:
+        assert "rooms" in json.loads(ws.receive_text())
+
+
+# -------------------------------------------------------------------- mqtt
+def test_mqtt_discovery_per_room_and_floor(house):
+    from wifisense.mqtt_ha import HomeAssistantMqtt
+    cfg, eng, sim, t0 = house
+    published = {}
+
+    class FakeClient:
+        def publish(self, topic, payload=None, retain=False):
+            published[topic] = payload
+
+    ha = HomeAssistantMqtt(cfg, lambda *a: None)
+    ha.client = FakeClient()
+    ha.connected = True
+    ha._publish_discovery()
+    topics = list(published)
+    assert any("/woonkamer_presence/config" in t for t in topics)
+    assert any("/slaapkamer_person_count/config" in t for t in topics)
+    assert any("/floor_eerste_verdieping_presence/config" in t for t in topics)
+    room_cfg = json.loads(next(v for k, v in published.items() if k.endswith("/woonkamer_presence/config")))
+    assert room_cfg["device"]["suggested_area"] == "Woonkamer"
+
+    published.clear()
+    _run(cfg, sim, eng, t0, 5)
+    ha.publish(eng.state)
+    assert "wifisense/state" in published and "wifisense/room/slaapkamer/state" in published
+    house_state = json.loads(published["wifisense/state"])
+    assert set(house_state["floors"]) == {"begane_grond", "eerste_verdieping"}
+
+    got = []
+    ha.on_command = lambda *a: got.append(a)
+
+    class Msg:
+        topic = "wifisense/room/keuken/cmd/calibrate"
+        payload = b"20"
+    ha._on_message(None, None, Msg)
+    assert got == [("calibrate", "keuken", "20")]
+
+
+# ------------------------------------------------------ ruimtes & zones
+def test_room_crud_and_activity(house, tmp_path):
+    from fastapi.testclient import TestClient
+    from wifisense.web import Hub, create_app
+    cfg, eng, sim, t0 = house
+    client = TestClient(create_app(eng, Hub()))
+    r = client.post("/api/rooms", json={"name": "Badkamer", "floor": "Eerste verdieping", "width": 2.5, "depth": 2})
+    assert r.status_code == 200 and r.json()["id"] == "badkamer"
+    assert client.post("/api/rooms", json={"name": "Badkamer"}).status_code == 400
+    r = client.put("/api/rooms/badkamer", json={"name": "Grote badkamer", "width": 3,
+                                                 "zones": [{"name": "Douche", "x": 0, "y": 0, "width": 1, "depth": 1}]})
+    assert r.json()["id"] == "badkamer" and r.json()["name"] == "Grote badkamer" and r.json()["zones"][0]["name"] == "Douche"
+    floors = client.get("/api/rooms").json()["floors"]
+    assert {f["name"] for f in floors} == {"Begane grond", "Eerste verdieping"}
+    # layout overleeft een herstart
+    eng2 = Engine(cfg.model_copy(deep=True))
+    assert eng2.cfg.room("badkamer").width == 3
+    assert client.delete("/api/rooms/badkamer").status_code == 200
+    assert cfg.room("badkamer") is None
+
+    # activiteitskaart vult zich en stelt een zitplek voor
+    rt = eng.rooms["woonkamer"]
+    for _ in range(200):
+        rt.activity.add(1.5, 3.0, "zittend", 1.0)
+    act = client.get("/api/rooms/woonkamer/activity").json()
+    assert act["nx"] > 0 and max(act["total"]) == 255
+    sug = act["suggestions"][0]
+    assert sug["posture"] == "zittend" and sug["x"] <= 1.5 <= sug["x"] + sug["width"]
+    assert client.delete("/api/rooms/woonkamer/activity").status_code == 200
+    assert client.get("/api/rooms/woonkamer/activity").json()["suggestions"] == []
+
+
+def test_mqtt_removes_deleted_room_entities(house):
+    from wifisense.mqtt_ha import HomeAssistantMqtt
+    cfg, eng, sim, t0 = house
+    published = {}
+
+    class FakeClient:
+        def publish(self, topic, payload=None, retain=False):
+            published[topic] = payload
+
+    ha = HomeAssistantMqtt(cfg, lambda *a: None)
+    ha.client, ha.connected = FakeClient(), True
+    eng.layout_listeners.append(ha.republish)
+    ha._publish_discovery()
+    eng.upsert_room({"name": "Zolder", "floor": "Zolder", "width": 4, "depth": 4})
+    assert any("/zolder_presence/config" in t and v for t, v in published.items())
+    eng.delete_room("zolder")
+    assert all(v == "" for t, v in published.items() if "/zolder_" in t)
+
+
+# ---------------------------------------------------------------- privacy
+def _freeze(p, x, y, posture="staand"):
+    p.present, p.x, p.y, p.posture, p.target, p.until = True, x, y, posture, None, 1e12
+
+
+def _privacy_run(tmp_path, person_xy, **room_extra):
+    cfg = Config.model_validate({
+        "data_dir": str(tmp_path),
+        "sources": {"simulator": {"enabled": True, "persons": 1}},
+        "rooms": [{"name": "Kamer", "width": 5, "depth": 4, **room_extra}],
+    })
+    prepare_config(cfg)
+    eng = Engine(cfg)
+    t0 = 1000.0
+    sim = Simulator(cfg, eng.ingest, lambda r, p: None, seed=5, start=t0)
+    p = sim.persons["kamer"][0]
+    p.until = 1e12                       # eerst leeg, kalibreren
+    _run(cfg, sim, eng, t0, 30, calibrate_at=t0 + 3)
+    _freeze(p, *person_xy)               # dan staat er iemand stil op een vaste plek
+    states = _run(cfg, sim, eng, t0 + 30, 30)
+    return [s["rooms"][0] for s in states[-60:]]   # laatste 15 s
+
+
+def test_person_in_excluded_strip_is_not_detected(tmp_path):
+    # iemand vlak langs de linkermuur (bijv. de buren aan de andere kant)
+    rooms = _privacy_run(tmp_path, (0.3, 2.0), shared_walls=["left"], shared_wall_margin=1.0)
+    assert all(not any(p["x"] < 1.0 for p in r["persons"]) for r in rooms)
+    assert rooms[-1]["excluded_links"], "links langs de gedeelde muur horen uitgesloten te zijn"
+    # het warmtebeeld is in de strook altijd 0
+    img = np.array(rooms[-1]["image"]["data"]).reshape(rooms[-1]["image"]["ny"], -1)
+    assert img[:, :5].max() == 0
+
+
+def test_person_outside_strip_still_detected(tmp_path):
+    rooms = _privacy_run(tmp_path, (3.0, 2.0), shared_walls=["left"], shared_wall_margin=1.0)
+    hits = [r for r in rooms if any(abs(p["x"] - 3.0) < 1.0 and abs(p["y"] - 2.0) < 1.0 for p in r["persons"])]
+    assert len(hits) > 0.7 * len(rooms)
+
+
+def test_exclude_zone_via_api(house):
+    from fastapi.testclient import TestClient
+    from wifisense.web import Hub, create_app
+    cfg, eng, sim, t0 = house
+    client = TestClient(create_app(eng, Hub()))
+    r = client.put("/api/rooms/woonkamer", json={"shared_walls": ["top"], "shared_wall_margin": 0.5,
+                                                  "exclude_zones": [{"name": "buren", "x": 4, "y": 0, "width": 1, "depth": 4}]})
+    assert r.status_code == 200
+    room = cfg.room("woonkamer")
+    assert room.is_excluded(2.0, 0.2) and room.is_excluded(4.5, 3.0) and not room.is_excluded(2.0, 2.0)
+    assert client.put("/api/rooms/woonkamer", json={"shared_walls": ["noord"]}).status_code == 400
+
+
+def test_layout_warnings(house):
+    cfg, eng, sim, t0 = house
+    eng.upsert_room({"shared_walls": ["left"]}, "woonkamer")
+    eng.upsert_room({"width": 4.0}, "woonkamer")      # nodes op x=5 vallen nu buiten de ruimte
+    _run(cfg, sim, eng, t0, 2)
+    w = next(r for r in eng.state["rooms"] if r["id"] == "woonkamer")["warnings"]
+    assert any("buiten de ruimte" in m for m in w)
+    assert any("gedeelde muur" in m for m in w)

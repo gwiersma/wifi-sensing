@@ -1,0 +1,22 @@
+services:
+  wifisense:
+    build: ./server
+    container_name: wifisense
+    restart: unless-stopped
+    # host networking: nodig om UDP-broadcasts van de ESP32's te ontvangen
+    # en om een lokale WiFi-interface (monitor mode) te gebruiken
+    network_mode: host
+    volumes:
+      - ./config:/config:ro
+      - wifisense-data:/data
+    environment:
+      TZ: Europe/Amsterdam
+      # MQTT_HOST: 192.168.1.10
+      # MQTT_USERNAME: wifisense
+      # MQTT_PASSWORD: geheim
+      # WIFISENSE_SIMULATOR: "true"     # demo zonder hardware
+    # Alleen nodig als sources.monitor.enabled = true:
+    # cap_add: [NET_ADMIN, NET_RAW]
+
+volumes:
+  wifisense-data:

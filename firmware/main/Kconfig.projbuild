@@ -1,0 +1,75 @@
+menu "WiFi Sensing node"
+
+    config WS_WIFI_SSID
+        string "WiFi SSID"
+        default "mijn-wifi"
+        help
+            Netwerk waarmee de node verbindt. Alle nodes moeten met hetzelfde
+            access point (en dus hetzelfde kanaal) verbonden zijn.
+
+    config WS_WIFI_PASSWORD
+        string "WiFi wachtwoord"
+        default ""
+
+    config WS_WIFI_BSSID
+        string "Vast access point (BSSID), leeg = automatisch"
+        default ""
+        help
+            Bij een mesh/meerdere AP's (bijv. één per verdieping) moeten alle
+            nodes in dezelfde ruimte op hetzelfde AP en dus hetzelfde kanaal
+            zitten, anders horen ze elkaars ESP-NOW frames niet. Vul hier het
+            MAC-adres van het AP in, bijv. "aa:bb:cc:dd:ee:ff".
+
+    config WS_SERVER_HOST
+        string "Server host/IP"
+        default "255.255.255.255"
+        help
+            IP of hostnaam van de wifisense container. 255.255.255.255 stuurt
+            de CSI-pakketten als UDP broadcast op het lokale netwerk
+            (zero-config, maar meer netwerkverkeer).
+
+    config WS_SERVER_PORT
+        int "Server UDP poort"
+        default 5566
+
+    config WS_TX_RATE_HZ
+        int "ESP-NOW zend-rate (Hz)"
+        range 1 100
+        default 20
+        help
+            Hoe vaak deze node een ESP-NOW sensing-frame broadcast. Elke andere
+            node meet daar CSI op, zo ontstaat een link tussen elk paar nodes.
+
+    config WS_MAX_RATE_PER_LINK_HZ
+        int "Max CSI-rapportages per link (Hz)"
+        range 1 100
+        default 25
+
+    config WS_TX_POWER_DBM
+        int "Maximaal zendvermogen (dBm)"
+        range 2 20
+        default 20
+        help
+            Lager zendvermogen = de sensing-frames komen minder ver door muren
+            en vloeren. Handig voor privacy (buren) en om ruimtes van elkaar
+            te scheiden. Begin met 20 en verlaag stap voor stap (bijv. 11 of 8)
+            zolang alle links in de ruimte stabiel ~20 Hz blijven halen.
+
+    config WS_PING_GATEWAY
+        bool "Ping de router voor een extra AP->node link"
+        default y
+        help
+            Pingt de gateway zodat het access point OFDM-frames terugstuurt
+            waarop CSI gemeten kan worden. Handig als je maar één node hebt.
+
+    config WS_PING_RATE_HZ
+        int "Ping-rate (Hz)"
+        depends on WS_PING_GATEWAY
+        range 1 50
+        default 10
+
+    config WS_HT_LTF
+        bool "Ook HT-LTF CSI meenemen (meer subcarriers, grotere pakketten)"
+        default n
+
+endmenu

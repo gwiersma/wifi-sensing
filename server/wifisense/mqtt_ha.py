@@ -1,0 +1,208 @@
+"""Home Assistant koppeling via MQTT (met auto-discovery).
+
+Structuur in Home Assistant:
+  * per ruimte een apparaat (met suggested_area = ruimtenaam) met aanwezigheid,
+    aantal personen, beweging, houdingen, zones en een kalibratieknop;
+  * per verdieping aanwezigheid + aantal personen;
+  * een "huis" apparaat met totalen.
+
+Topics:
+  <base>/status                      online/offline (LWT)
+  <base>/state                       totalen + per verdieping
+  <base>/room/<room_id>/state        per ruimte
+  <base>/cmd/calibrate               payload = seconden (alle ruimtes)
+  <base>/room/<room_id>/cmd/calibrate
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Callable
+
+import paho.mqtt.client as mqtt
+
+from .config import Config, Room, slug
+from .posture import POSTURES
+
+log = logging.getLogger(__name__)
+
+FLOOR_ICONS = {-1: "mdi:home-floor-negative-1", 0: "mdi:home-floor-0", 1: "mdi:home-floor-1",
+               2: "mdi:home-floor-2", 3: "mdi:home-floor-3"}
+
+POSTURE_ICONS = {"lopend": "mdi:walk", "staand": "mdi:human-male", "zittend": "mdi:seat",
+                 "liggend": "mdi:bed"}
+
+
+class HomeAssistantMqtt:
+    def __init__(self, cfg: Config, on_command: Callable[[str, str | None, str], None]):
+        self.full = cfg
+        self.cfg = cfg.mqtt
+        self.on_command = on_command
+        self.base = self.cfg.base_topic
+        self.uid = slug(self.cfg.base_topic)
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"{self.uid}-server")
+        if self.cfg.username:
+            self.client.username_pw_set(self.cfg.username, self.cfg.password)
+        self.client.will_set(f"{self.base}/status", "offline", retain=True)
+        self.client.on_connect = self._on_connect
+        self.client.on_message = self._on_message
+        self.client.on_disconnect = self._on_disconnect
+        self.connected = False
+        self._topics: set[str] = set()      # gepubliceerde discovery-topics
+
+    def start(self) -> None:
+        self.client.connect_async(self.cfg.host, int(self.cfg.port), keepalive=30)
+        self.client.loop_start()
+        log.info("MQTT verbinden met %s:%s", self.cfg.host, self.cfg.port)
+
+    def stop(self) -> None:
+        if self.connected:
+            self.client.publish(f"{self.base}/status", "offline", retain=True).wait_for_publish(2)
+        self.client.loop_stop()
+        self.client.disconnect()
+
+    # ------------------------------------------------------------ discovery
+    def _house_device(self) -> dict:
+        return {"identifiers": [self.uid], "name": self.cfg.device_name,
+                "manufacturer": "wifisense", "model": "ESP32 CSI sensing"}
+
+    def _room_device(self, room: Room) -> dict:
+        return {"identifiers": [f"{self.uid}_{room.id}"], "name": f"{self.cfg.device_name} {room.name}",
+                "manufacturer": "wifisense", "model": "ESP32 CSI sensing", "suggested_area": room.name,
+                "via_device": self.uid}
+
+    def _entity(self, component: str, key: str, device: dict, payload: dict) -> None:
+        uid = f"{self.uid}_{key}"
+        payload = {"unique_id": uid, "default_entity_id": f"{component}.{uid}",
+                   "availability_topic": f"{self.base}/status", "device": device, **payload}
+        topic = f"{self.cfg.discovery_prefix}/{component}/{self.uid}/{key}/config"
+        self._new_topics.add(topic)
+        self.client.publish(topic, json.dumps(payload), retain=True)
+
+    def republish(self) -> None:
+        """Na wijzigingen in ruimtes/zones: discovery opnieuw en verwijderde entiteiten opruimen."""
+        if self.connected:
+            self._publish_discovery()
+
+    def _publish_discovery(self) -> None:
+        self._new_topics: set[str] = set()
+        self._publish_all()
+        for stale in self._topics - self._new_topics:
+            self.client.publish(stale, "", retain=True)   # leeg = entiteit verwijderen in HA
+        self._topics = self._new_topics
+
+    def _publish_all(self) -> None:
+        house = self._house_device()
+        st = f"{self.base}/state"
+        self._entity("binary_sensor", "presence", house, {
+            "name": "Iemand thuis", "device_class": "occupancy", "state_topic": st,
+            "value_template": "{{ 'ON' if value_json.presence else 'OFF' }}"})
+        self._entity("sensor", "person_count", house, {
+            "name": "Personen totaal", "state_topic": st, "state_class": "measurement",
+            "icon": "mdi:account-group", "unit_of_measurement": "personen",
+            "value_template": "{{ value_json.count }}"})
+        for p in POSTURES:
+            self._entity("sensor", f"posture_{p}", house, {
+                "name": f"Personen {p}", "state_topic": st, "state_class": "measurement",
+                "icon": POSTURE_ICONS[p], "value_template": f"{{{{ value_json.postures.{p} }}}}"})
+        for f in self.full.floors:
+            self._entity("binary_sensor", f"floor_{f.id}_presence", house, {
+                "name": f"{f.name} bezet", "device_class": "occupancy", "state_topic": st,
+                "value_template": f"{{{{ 'ON' if value_json.floors['{f.id}'].presence else 'OFF' }}}}"})
+            self._entity("sensor", f"floor_{f.id}_count", house, {
+                "name": f"{f.name} personen", "state_topic": st, "state_class": "measurement",
+                "icon": FLOOR_ICONS.get(f.level, "mdi:stairs"),
+                "value_template": f"{{{{ value_json.floors['{f.id}'].count }}}}"})
+        self._entity("button", "calibrate", house, {
+            "name": "Kalibreer alle ruimtes", "icon": "mdi:tune",
+            "command_topic": f"{self.base}/cmd/calibrate", "payload_press": "30"})
+
+        for room in self.full.rooms:
+            self._room_discovery(room)
+
+    def _room_discovery(self, room: Room) -> None:
+        dev = self._room_device(room)
+        st = f"{self.base}/room/{room.id}/state"
+        k = room.id
+        self._entity("binary_sensor", f"{k}_presence", dev, {
+            "name": "Aanwezigheid", "device_class": "occupancy", "state_topic": st,
+            "value_template": "{{ 'ON' if value_json.presence else 'OFF' }}"})
+        self._entity("binary_sensor", f"{k}_motion", dev, {
+            "name": "Beweging", "device_class": "motion", "state_topic": st,
+            "value_template": "{{ 'ON' if value_json.motion_level > 1.5 else 'OFF' }}"})
+        self._entity("sensor", f"{k}_person_count", dev, {
+            "name": "Aantal personen", "state_topic": st, "state_class": "measurement",
+            "icon": "mdi:account-group", "unit_of_measurement": "personen",
+            "value_template": "{{ value_json.count }}"})
+        self._entity("sensor", f"{k}_motion_level", dev, {
+            "name": "Bewegingsniveau", "state_topic": st, "state_class": "measurement",
+            "icon": "mdi:motion-sensor", "entity_category": "diagnostic",
+            "value_template": "{{ value_json.motion_level }}"})
+        self._entity("sensor", f"{k}_persons", dev, {
+            "name": "Houdingen", "state_topic": st, "icon": "mdi:human-greeting",
+            "value_template": "{{ value_json.persons | map(attribute='posture') | join(', ') or 'niemand' }}",
+            "json_attributes_topic": st,
+            "json_attributes_template": "{{ {'persons': value_json.persons} | tojson }}"})
+        for p in POSTURES:
+            self._entity("sensor", f"{k}_posture_{p}", dev, {
+                "name": f"Personen {p}", "state_topic": st, "state_class": "measurement",
+                "icon": POSTURE_ICONS[p], "value_template": f"{{{{ value_json.postures.{p} }}}}"})
+        for z in room.zones:
+            zs = slug(z.name)
+            self._entity("binary_sensor", f"{k}_zone_{zs}", dev, {
+                "name": f"{z.name} bezet", "device_class": "occupancy", "state_topic": st,
+                "value_template": f"{{{{ 'ON' if value_json.zones['{z.name}'].occupied else 'OFF' }}}}"})
+            self._entity("sensor", f"{k}_zone_{zs}_count", dev, {
+                "name": f"{z.name} personen", "state_topic": st, "state_class": "measurement",
+                "value_template": f"{{{{ value_json.zones['{z.name}'].count }}}}"})
+        self._entity("button", f"{k}_calibrate", dev, {
+            "name": "Kalibreer lege ruimte", "icon": "mdi:tune", "entity_category": "config",
+            "command_topic": f"{self.base}/room/{room.id}/cmd/calibrate", "payload_press": "30"})
+
+    # ------------------------------------------------------------ callbacks
+    def _on_connect(self, client, userdata, flags, reason_code, properties=None) -> None:
+        if reason_code.is_failure:
+            log.error("MQTT verbinding geweigerd: %s", reason_code)
+            return
+        self.connected = True
+        log.info("MQTT verbonden")
+        client.publish(f"{self.base}/status", "online", retain=True)
+        self._publish_discovery()
+        client.subscribe(f"{self.base}/cmd/#")
+        client.subscribe(f"{self.base}/room/+/cmd/#")
+        client.subscribe(f"{self.cfg.discovery_prefix}/status")
+
+    def _on_message(self, client, userdata, msg) -> None:
+        if msg.topic == f"{self.cfg.discovery_prefix}/status":
+            if msg.payload == b"online":
+                self._publish_discovery()   # Home Assistant is herstart
+            return
+        parts = msg.topic[len(self.base) + 1:].split("/")
+        room = parts[1] if parts[0] == "room" and len(parts) >= 4 else None
+        cmd = parts[-1]
+        try:
+            self.on_command(cmd, room, msg.payload.decode())
+        except Exception as e:  # noqa: BLE001
+            log.warning("commando %s mislukt: %s", cmd, e)
+
+    def _on_disconnect(self, *args) -> None:
+        self.connected = False
+
+    # --------------------------------------------------------------- state
+    def publish(self, state: dict) -> None:
+        if not self.connected:
+            return
+        house = {
+            "presence": state["presence"], "count": state["count"], "postures": state["posture_counts"],
+            "floors": {f["id"]: {"presence": f["presence"], "count": f["count"]} for f in state["floors"]},
+            "rooms": {r["id"]: {"presence": r["presence"], "count": r["count"]} for r in state["rooms"]},
+        }
+        self.client.publish(f"{self.base}/state", json.dumps(house))
+        for r in state["rooms"]:
+            payload = {
+                "presence": r["presence"], "count": r["count"], "motion_level": r["motion_level"],
+                "floor": r["floor"], "postures": r["posture_counts"],
+                "persons": [{k: p[k] for k in ("id", "x", "y", "posture", "confidence")} for p in r["persons"]],
+                "zones": {z["name"]: {"count": z["count"], "occupied": z["occupied"]} for z in r["zones"]},
+            }
+            self.client.publish(f"{self.base}/room/{r['id']}/state", json.dumps(payload))
