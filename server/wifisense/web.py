@@ -60,7 +60,7 @@ class ShapeReq(BaseModel):
 
 class NewShapeReq(ShapeReq):
     name: str
-    floor: str = "Begane grond"
+    floor: str = "Ground floor"
 
 
 class FloorReq(BaseModel):
@@ -95,6 +95,10 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
     @app.get("/")
     async def index():
         return FileResponse(STATIC / "index.html")
+
+    @app.get("/flash", include_in_schema=False)
+    async def flash_installer():
+        return FileResponse(STATIC / "flash.html")
 
     @app.get("/api/state")
     async def state():
