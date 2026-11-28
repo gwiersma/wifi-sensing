@@ -23,6 +23,7 @@
 <nav class="floors" id="floors"></nav>
 <div class="floor-controls">
   <form id="floor-form" class="room-form create-room" hidden></form>
+  <div id="floorplan-form" class="room-form floorplan-form" hidden></div>
   <p id="floor-status" class="hint" role="status" hidden></p>
 </div>
 
@@ -40,6 +41,7 @@
       </select>
       <label><input type="checkbox" id="opt-links"> <span data-i18n="links"></span></label>
       <label><input type="checkbox" id="opt-truth" checked> <span data-i18n="simulationTruth"></span></label>
+      <label hidden><input type="checkbox" id="opt-floorplan" checked> <span data-i18n="floorPlan"></span></label>
       <button type="button" id="edit-rooms" class="small ghost" aria-pressed="false" disabled data-i18n="layout"></button>
       <button type="button" id="new-room" class="small ghost" aria-expanded="false" hidden data-i18n="addRoom"></button>
       <button type="button" id="draw-room" class="small ghost" aria-pressed="false" hidden></button>
@@ -72,10 +74,12 @@
           <path class="grid-major" d="M100 0H0V100"/>
         </pattern>
       </defs>
+      <g id="plan-image" aria-hidden="true"></g>
       <g id="plan-rooms"></g>
       <g id="plan-grid" aria-hidden="true"></g>
       <g id="plan-skeletons" aria-hidden="true"></g>
       <g id="room-draft" aria-hidden="true"></g>
+      <g id="plan-marks" aria-hidden="true"></g>
     </svg>
     <div id="excluded-link-tooltip" role="tooltip" hidden data-i18n="excludedLink"></div>
     <div class="legend">
