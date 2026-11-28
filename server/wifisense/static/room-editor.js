@@ -55,24 +55,24 @@ function renderFloorEditor() {
   const empty = !!floor && !visibleRooms().length;
   const hint = $("#empty-floor");
   hint.hidden = !empty;
-  hint.textContent = tr("This floor is empty. Open Layout to draw a room.", "Deze verdieping is leeg. Open Indeling om een ruimte te tekenen.");
+  hint.textContent = t("emptyFloor");
   form.hidden = !creating && (!roomEd.active || !floor);
   if (form.hidden) {
     renderMarkup(form, "");
     return;
   }
   renderMarkup(form, `<fieldset class="row" data-floor-id="${creating ? "" : esc(floor.id)}">
-    <label>${tr("Floor name", "Naam verdieping")}
+    <label><span data-i18n="floorName"></span>
       <input name="name" type="text" required value="${creating ? "" : esc(floor.name)}">
     </label>
-    <label>${tr("Level", "Niveau")}
-      <input name="level" type="number" step="1" ${creating ? `placeholder="${tr("Automatic", "Automatisch")}"` : `required value="${floor.level}"`}>
+    <label><span data-i18n="level"></span>
+      <input name="level" type="number" step="1" ${creating ? 'data-i18n-placeholder="automatic"' : `required value="${floor.level}"`}>
     </label>
-    <button type="submit">${creating ? tr("Create floor", "Verdieping maken") : tr("Save floor", "Verdieping opslaan")}</button>
-    ${creating ? `<button type="button" id="cancel-floor" class="ghost">${tr("Cancel", "Annuleren")}</button>`
-      : `<button type="button" id="delete-floor" class="ghost" aria-describedby="floor-delete-hint">${tr("Delete floor", "Verdieping verwijderen")}</button>`}
+    <button type="submit" data-i18n="${creating ? "createFloor" : "saveFloor"}"></button>
+    ${creating ? `<button type="button" id="cancel-floor" class="ghost" data-i18n="cancel"></button>`
+      : `<button type="button" id="delete-floor" class="ghost" aria-describedby="floor-delete-hint" data-i18n="deleteFloor"></button>`}
   </fieldset>
-  <p id="floor-delete-hint" class="hint" hidden>${tr("Move or remove all rooms on this floor before deleting it.", "Verplaats of verwijder eerst alle ruimtes op deze verdieping.")}</p>`);
+  <p id="floor-delete-hint" class="hint" hidden data-i18n="deleteFloorHint"></p>`);
   form.querySelector("fieldset").disabled = !!floorControlsLocked();
   if (!creating) {
     $("#delete-floor").disabled = !empty;
@@ -83,7 +83,7 @@ function renderFloorEditor() {
 async function saveFloor(method, id, body) {
   if (floorControlsLocked()) return;
   roomEd.busy = true;
-  editStatus(tr("Saving floor…", "Verdieping opslaan…"), false, "#floor-status");
+  editStatus("savingFloor", false, "#floor-status");
   render();
   try {
     const saved = await api(method, id ? `/api/floors/${encodeURIComponent(id)}` : "/api/floors", body);
@@ -97,7 +97,7 @@ async function saveFloor(method, id, body) {
     }
     editStatus("", false, "#floor-status");
   } catch (err) {
-    editStatus(err.message, true, "#floor-status");
+    editStatus("saveFailed", true, "#floor-status", { detail: err.message });
   } finally {
     roomEd.busy = false;
     render();
@@ -111,7 +111,7 @@ function initFloorEditor() {
     const { name, level } = form.elements;
     const value = name.value.trim();
     if (!value) {
-      editStatus(tr("Enter a floor name.", "Vul een naam voor de verdieping in."), true, "#floor-status");
+      editStatus("floorNameRequired", true, "#floor-status");
       return;
     }
     const body = { name: value };
@@ -126,7 +126,7 @@ function initFloorEditor() {
       render();
     } else if (e.target.id === "delete-floor" && !visibleRooms().length) {
       const floor = selectedFloor();
-      if (confirm(tr(`Delete floor “${floor.name}”?`, `Verdieping ‘${floor.name}’ verwijderen?`))) {
+      if (confirm(t("confirmDeleteFloor", { name: floor.name }))) {
         void saveFloor("DELETE", floor.id);
       }
     }
@@ -137,7 +137,7 @@ const snap = (n) => Math.round(n * 10) / 10;
 const roomUrl = (id) => `/api/rooms/${encodeURIComponent(id)}`;
 const zoneData = ({ name, x, y, width, depth }) => ({ name, x, y, width, depth });
 const sameZone = (a, b) => a.name === b.name && ["x", "y", "width", "depth"].every((k) => a[k] === b[k]);
-const WALL_LABELS = { top: "boven", bottom: "onder", left: "links", right: "rechts" };
+const WALLS = ["top", "bottom", "left", "right"];
 const PRIVACY_FIELDS = ["exclude_zones", "shared_walls", "shared_wall_margin"];
 const DEFAULT_SHARED_WALL_MARGIN = 0.75;
 const roomZones = (room, field) => room[field] ?? [];
@@ -168,7 +168,7 @@ function sameRoomField(live, saved, field) {
   return live[field] === saved[field];
 }
 
-// De PUT geeft de instellingen terug. De volgende live-update levert de stroken.
+// The PUT response contains settings. The next live update contains the exclusion strips.
 function effectiveExclusions(room) {
   if (room.exclusions) return room.exclusions;
   const { width, depth, shared_wall_margin: m = DEFAULT_SHARED_WALL_MARGIN } = room;
@@ -181,7 +181,7 @@ function effectiveExclusions(room) {
   return [...roomZones(room, "exclude_zones"), ...(room.shared_walls ?? []).map((wall) => strips[wall])];
 }
 
-// Geef geslaagde wijzigingen meteen weer, tot de live-state ze bevestigt.
+// Show successful edits until the live state confirms them.
 function applyRoomChanges(st) {
   if (!roomEd.changes.size) return st;
   const rooms = new Map(st.rooms.map((r) => [r.id, r]));
@@ -224,10 +224,18 @@ function applyRoomChanges(st) {
   return { ...st, rooms: [...rooms.values()] };
 }
 
-function editStatus(message = "", error = false, target = "#room-edit-status") {
+const editStatuses = new Map();
+
+function translateEditStatuses() {
+  for (const [el, { key, values }] of editStatuses) el.textContent = t(key, values);
+}
+
+function editStatus(key = "", error = false, target = "#room-edit-status", values) {
   const el = $(target);
-  el.textContent = message;
-  el.hidden = !message;
+  if (key) editStatuses.set(el, { key, values });
+  else editStatuses.delete(el);
+  el.textContent = key ? t(key, values) : "";
+  el.hidden = !key;
   el.classList.toggle("error", error);
 }
 
@@ -236,7 +244,7 @@ async function saveRoom(method, id, body, onSaved, endpoint) {
   roomEd.busy = true;
   const privacy = PRIVACY_FIELDS.some((k) => Object.hasOwn(body ?? {}, k));
   const status = privacy ? "#privacy-status" : "#room-edit-status";
-  editStatus(tr("Saving…", "Opslaan…"), false, status);
+  editStatus("saving", false, status);
   render();
   try {
     const url = id ? roomUrl(id) : "/api/rooms";
@@ -257,7 +265,7 @@ async function saveRoom(method, id, body, onSaved, endpoint) {
     editStatus("", false, status);
     return true;
   } catch (err) {
-    editStatus(tr(`Could not save. ${err.message}`, `Opslaan mislukt. ${err.message}`), true, status);
+    editStatus("saveFailed", true, status, { detail: err.message });
     return false;
   } finally {
     roomEd.busy = false;
@@ -288,7 +296,6 @@ function renderRoomEditor() {
   const disabled = roomEd.busy || !!roomEd.drag || !!roomEd.resetting || ui.layoutBusy || !!ui.editing;
   renderBoxEditor(disabled);
   const toggle = $("#edit-rooms"), addRoom = $("#new-room"), addZone = $("#new-zone");
-  toggle.textContent = tr("Layout", "Indeling");
   toggle.disabled = disabled || !ui.state.floors.length;
   toggle.setAttribute("aria-pressed", active);
   addRoom.hidden = !active;
@@ -316,34 +323,34 @@ function renderRoomEditor() {
   const zone = selectedZone(room, "zones");
   const rooms = visibleRooms();
   renderMarkup(details, `
-    <h3>Ruimte bewerken</h3>
-    ${rooms.length > 1 ? `<label class="room-picker">Ruimte op deze verdieping <select id="room-picker">
+    <h3 data-i18n="editRoom"></h3>
+    ${rooms.length > 1 ? `<label class="room-picker"><span data-i18n="roomOnFloor"></span> <select id="room-picker">
       ${rooms.map((r) => `<option value="${esc(r.id)}" ${r.id === room.id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
     </select></label>` : ""}
     <form class="room-form" id="room-details" data-room-id="${esc(room.id)}">
       <fieldset>
-        <label>Naam <input type="text" name="name" value="${esc(room.name)}" required></label>
-        <label>Verdieping <select name="floor">
+        <label><span data-i18n="name"></span> <input type="text" name="name" value="${esc(room.name)}" required></label>
+        <label><span data-i18n="floor"></span> <select name="floor">
           ${options.map((name) => `<option value="${esc(name)}" ${room.floor === name ? "selected" : ""}>${esc(name)}</option>`).join("")}
-          <option value="">nieuwe verdieping…</option>
+          <option value="" data-i18n="newFloorOption"></option>
         </select></label>
-        <label hidden>Nieuwe verdieping <input type="text" name="newFloor" disabled></label>
+        <label hidden><span data-i18n="newFloor"></span> <input type="text" name="newFloor" disabled></label>
         <div class="row">
-          <button type="submit">Opslaan</button>
-          <button type="button" class="link" id="delete-room">ruimte verwijderen</button>
+          <button type="submit" data-i18n="save"></button>
+          <button type="button" class="link" id="delete-room" data-i18n="deleteRoom"></button>
         </div>
       </fieldset>
     </form>
-    ${room.zones.length ? `<label class="zone-picker">Zone <select id="zone-picker">
-      <option value="">kies een zone</option>
+    ${room.zones.length ? `<label class="zone-picker"><span data-i18n="zone"></span> <select id="zone-picker">
+      <option value="" data-i18n="selectZone"></option>
       ${room.zones.map((z, i) => `<option value="${i}" ${zone && roomEd.zone.index === i ? "selected" : ""}>${esc(z.name)}</option>`).join("")}
     </select></label>` : ""}
     ${zone ? `<form id="zone-details" class="room-form">
       <fieldset>
-        <label>Zonenaam <input type="text" name="name" value="${esc(zone.name)}" required></label>
+        <label><span data-i18n="zoneName"></span> <input type="text" name="name" value="${esc(zone.name)}" required></label>
         <div class="row">
-          <button type="submit">Opslaan</button>
-          <button type="button" class="link" id="delete-zone">zone verwijderen</button>
+          <button type="submit" data-i18n="save"></button>
+          <button type="button" class="link" id="delete-zone" data-i18n="deleteZone"></button>
         </div>
       </fieldset>
     </form>` : ""}`);
@@ -352,22 +359,22 @@ function renderRoomEditor() {
   renderMarkup(privacy, `
     <fieldset class="privacy-fields" data-room-id="${esc(room.id)}" aria-labelledby="privacy-title" aria-describedby="privacy-hint">
       <div class="shared-walls">
-        ${Object.entries(WALL_LABELS).map(([wall, label]) => `
-          <label><input type="checkbox" data-wall="${wall}" ${room.shared_walls?.includes(wall) ? "checked" : ""}> ${label}</label>
+        ${WALLS.map((wall) => `
+          <label><input type="checkbox" data-wall="${wall}" ${room.shared_walls?.includes(wall) ? "checked" : ""}> <span data-i18n="wall.${wall}"></span></label>
         `).join("")}
       </div>
-      <label class="wall-margin">Marge gedeelde muur (m)
+      <label class="wall-margin"><span data-i18n="wallMargin"></span>
         <input type="number" id="wall-margin" min="0" max="3" step="0.05" value="${room.shared_wall_margin ?? DEFAULT_SHARED_WALL_MARGIN}" required>
       </label>
-      <button type="button" id="new-private-zone" class="small ghost" aria-pressed="${roomEd.drawing === "exclude_zones"}">+ Privézone</button>
-      ${exclusions.length ? `<label class="zone-picker">Privézone <select id="private-zone-picker">
-        <option value="">kies een privézone</option>
+      <button type="button" id="new-private-zone" class="small ghost" aria-pressed="${roomEd.drawing === "exclude_zones"}" data-i18n="addPrivateZone"></button>
+      ${exclusions.length ? `<label class="zone-picker"><span data-i18n="privateZone"></span> <select id="private-zone-picker">
+        <option value="" data-i18n="selectPrivateZone"></option>
         ${exclusions.map((z, i) => `<option value="${i}" ${privateZone && roomEd.zone.index === i ? "selected" : ""}>${esc(z.name)}</option>`).join("")}
       </select></label>` : ""}
-      ${privateZone ? `<label class="private-zone-name">Naam privézone
+      ${privateZone ? `<label class="private-zone-name"><span data-i18n="privateZoneName"></span>
         <input type="text" id="private-zone-name" value="${esc(privateZone.name)}" required>
       </label>
-      <button type="button" class="link" id="delete-private-zone">privézone verwijderen</button>` : ""}
+      <button type="button" class="link" id="delete-private-zone" data-i18n="deletePrivateZone"></button>` : ""}
     </fieldset>`);
   for (const field of el.querySelectorAll("fieldset, #room-picker, #zone-picker")) field.disabled = disabled;
 }
@@ -399,20 +406,20 @@ function renderBoxEditor(disabled) {
   const draft = $("#draw-room-form");
   const rooms = visibleRooms();
   const draw = $("#draw-room");
-  draw.textContent = tr("Draw room", "Teken ruimte");
+  draw.textContent = t("drawRoom");
   draw.hidden = !roomEd.active || !selectedFloor();
   draw.disabled = disabled;
   draw.setAttribute("aria-pressed", roomEd.drawingRoom);
   draft.hidden = !roomEd.active || !roomEd.draft;
   renderMarkup(draft, draft.hidden ? "" : `
     <fieldset class="row">
-      <label>${tr("Add box to", "Voeg rechthoek toe aan")} <select name="destination">
-        <option value="">${tr("New room", "Nieuwe ruimte")}</option>
+      <label><span data-i18n="addBoxTo"></span> <select name="destination">
+        <option value="" data-i18n="newRoom"></option>
         ${rooms.map((r) => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("")}
       </select></label>
-      <label>${tr("Room name", "Naam ruimte")} <input type="text" name="name" required></label>
-      <button type="submit">${tr("Save box", "Rechthoek opslaan")}</button>
-      <button type="button" class="ghost" id="cancel-room-draft">${tr("Cancel", "Annuleren")}</button>
+      <label><span data-i18n="roomName"></span> <input type="text" name="name" required></label>
+      <button type="submit" data-i18n="saveBox"></button>
+      <button type="button" class="ghost" id="cancel-room-draft" data-i18n="cancel"></button>
     </fieldset>`);
   if (!draft.hidden) draft.querySelector("fieldset").disabled = disabled;
 
@@ -420,11 +427,11 @@ function renderBoxEditor(disabled) {
   const boxes = room ? floorBoxes(room) : [];
   const index = roomEd.box?.room === room?.id ? roomEd.box?.index : null;
   const box = boxes[index];
-  const labels = { x: "x", y: "y", width: tr("Width", "Breedte"), depth: tr("Depth", "Diepte") };
+  const labels = { x: "x", y: "y", width: '<span data-i18n="width"></span>', depth: '<span data-i18n="depth"></span>' };
   renderMarkup(editor, roomEd.active && room ? `
-    <label class="zone-picker">${tr("Room boxes", "Rechthoeken van de ruimte")} <select id="box-picker">
-      <option value="">${tr("Select a box", "Kies een rechthoek")}</option>
-      ${boxes.map((_, i) => `<option value="${i}" ${i === index ? "selected" : ""}>${tr("Box", "Rechthoek")} ${i + 1}</option>`).join("")}
+    <label class="zone-picker"><span data-i18n="roomBoxes"></span> <select id="box-picker">
+      <option value="" data-i18n="selectBox"></option>
+      ${boxes.map((_, i) => `<option value="${i}" ${i === index ? "selected" : ""} data-i18n="numberedBox" data-i18n-number="${i + 1}"></option>`).join("")}
     </select></label>
     ${box ? `<form id="box-details" class="room-form">
       <fieldset>
@@ -434,10 +441,10 @@ function renderBoxEditor(disabled) {
           </label>`).join("")}
         </div>
         <div class="row">
-          <button type="submit">${tr("Save box", "Rechthoek opslaan")}</button>
-          <button type="button" id="delete-box" class="link" ${boxes.length < 2 ? "disabled" : ""}>${tr("Remove box", "Rechthoek verwijderen")}</button>
+          <button type="submit" data-i18n="saveBox"></button>
+          <button type="button" id="delete-box" class="link" ${boxes.length < 2 ? "disabled" : ""} data-i18n="removeBox"></button>
         </div>
-        ${boxes.length < 2 ? `<p class="hint">${tr("A room needs at least one box.", "Een ruimte heeft minstens één rechthoek nodig.")}</p>` : ""}
+        ${boxes.length < 2 ? `<p class="hint" data-i18n="minimumBoxes"></p>` : ""}
       </fieldset></form>` : ""}` : "");
   for (const field of editor.querySelectorAll("fieldset, select")) field.disabled = disabled;
 }
@@ -457,7 +464,7 @@ function initBoxEditor() {
     roomEd.addingRoom = false;
     roomEd.drawing = false;
     selectEditRoom(ui.room);
-    editStatus(drawing ? tr("Drag on the floor plan to draw a box.", "Sleep op de plattegrond om een rechthoek te tekenen.") : "");
+    editStatus(drawing ? "dragBox" : "");
     render();
   });
   const form = $("#draw-room-form");
@@ -484,7 +491,7 @@ function initBoxEditor() {
     if (destination.value) {
       const room = visibleRooms().find((r) => r.id === destination.value);
       if (!room) {
-        editStatus(tr("Choose a room on this floor.", "Kies een ruimte op deze verdieping."), true);
+        editStatus("selectRoomOnFloor", true);
         return;
       }
       const boxes = floorBoxes(room);
@@ -495,7 +502,7 @@ function initBoxEditor() {
         selectBox(saved, 0);
       }, "from-boxes");
     } else {
-      editStatus(tr("Enter a room name.", "Vul een naam voor de ruimte in."), true);
+      editStatus("roomNameRequired", true);
     }
   });
 
@@ -579,7 +586,7 @@ function finishBoxDrag(d, commit) {
   if (room?.id !== d.id) return false;
   const boxes = floorBoxes(room);
   if (!boxes[d.index] || !sameBox(d.box, boxes[d.index])) {
-    editStatus(tr("The room shape changed. Select the box again.", "De vorm van de ruimte is gewijzigd. Kies de rechthoek opnieuw."), true);
+    editStatus("roomShapeChanged", true);
     return false;
   }
   if (sameBox(box, d.box)) return false;
@@ -708,7 +715,7 @@ function finishRoomDrag(e) {
       return;
     }
     const zones = roomZones(room, field).map(zoneData);
-    const label = privateZone ? "Privézone" : "Zone";
+    const label = t(privateZone ? "privateZone" : "zone");
     let number = 1;
     while (zones.some((z) => z.name === `${label} ${number}`)) number++;
     zones.push({ name: `${label} ${number}`, ...p });
@@ -720,10 +727,10 @@ function finishRoomDrag(e) {
       if (saved) $(privateZone ? "#private-zone-name" : "#zone-details input")?.focus();
     });
   } else {
-    // Een zone heeft geen eigen id. Controleer de zone vóór het vervangen op index.
+    // Zones have no IDs. Check the zone before replacing it by index.
     const z = roomZones(room, field)[d.index];
     if (!z || !sameZone(z, d.zone)) {
-      editStatus("De zone is gewijzigd. Selecteer de zone opnieuw.", true,
+      editStatus("zoneChanged", true,
         privateZone ? "#privacy-status" : "#room-edit-status");
       render();
       return;
@@ -750,6 +757,17 @@ function roomSuggestions(id) {
   return roomEd.activity.get(id)?.data?.suggestions ?? [];
 }
 
+function localizeSuggestion(suggestion) {
+  return { ...suggestion, name: I18n.suggestionLabel(suggestion.name, suggestion.posture) };
+}
+
+function hasSuggestion(room, suggestion) {
+  return room.zones.some((zone) => sameZone(suggestion, {
+    ...zone,
+    name: I18n.suggestionLabel(zone.name, suggestion.posture),
+  }));
+}
+
 function activityImage(room) {
   const entry = roomEd.activity.get(room.id);
   if (!entry?.data || entry.width !== room.width || entry.depth !== room.depth) return "";
@@ -759,7 +777,7 @@ function activityImage(room) {
     const canvas = document.createElement("canvas");
     canvas.width = nx;
     canvas.height = ny;
-    const data = entry.data[key] ?? entry.data[legacyPosture(key)];
+    const data = entry.data[key];
     if (!data) return "";
     entry.images.set(key, paintHeat(canvas, data, true));
   }
@@ -772,21 +790,22 @@ function renderActivityPanel() {
   if (!room) return;
   const entry = roomEd.activity.get(room.id);
   const disabled = roomEd.busy || !!roomEd.drag || ui.layoutBusy || !!ui.editing || !!roomEd.resetting;
-  const suggestions = roomSuggestions(room.id);
-  const message = entry?.error ?? (entry?.data ? "Nog geen zones voorgesteld." : "Activiteit laden…");
+  const suggestions = roomSuggestions(room.id).map(localizeSuggestion);
+  const error = entry?.error && t("loadActivityFailed", { detail: entry.error.message });
+  const message = error || t(entry?.data ? "noZoneSuggestions" : "loadingActivity");
   renderMarkup($("#activity-suggestions"), `
-    ${entry?.error && suggestions.length ? `<p class="hint error">${esc(entry.error)}</p>` : ""}
+    ${entry?.error && suggestions.length ? `<p class="hint error">${esc(error)}</p>` : ""}
     ${suggestions.length ? suggestions.map((s, i) => {
-      const added = room.zones.some((z) => sameZone(z, s));
+      const added = hasSuggestion(room, s);
       return `<div class="suggestion">
         <div><b>${esc(s.name)}</b><div class="empty">${esc(postureLabel(s.posture))} · ${esc(s.minutes)} min</div></div>
-        <button type="button" class="small ghost" data-suggestion="${i}" ${disabled || added ? "disabled" : ""}>${added ? "Toegevoegd" : "toevoegen"}</button>
+        <button type="button" class="small ghost" data-suggestion="${i}" ${disabled || added ? "disabled" : ""}>${th(added ? "added" : "add")}</button>
       </div>`;
     }).join("") : `<p class="hint ${entry?.error ? "error" : ""}">${esc(message)}</p>`}`);
   $("#activity-reset").disabled = disabled;
   const errors = activityEnabled() ? visibleRooms().filter((r) => roomEd.activity.get(r.id)?.error) : [];
   const status = $("#activity-status");
-  status.textContent = errors.length ? `Activiteit laden mislukt voor ${errors.map((r) => r.name).join(", ")}.` : "";
+  status.textContent = errors.length ? t("loadRoomActivityFailed", { rooms: errors.map((r) => r.name).join(", ") }) : "";
   status.hidden = !errors.length;
 }
 
@@ -808,7 +827,7 @@ function refreshActivity() {
       entry.images = new Map();
       entry.error = "";
     }).catch((err) => {
-      entry.error = `Activiteit laden mislukt. ${err.message}`;
+      entry.error = err;
     }).finally(() => {
       entry.loading = false;
       if (roomEd.activity.get(room.id) !== entry) return;
@@ -825,8 +844,8 @@ function toggleZoneDrawing(field) {
   roomEd.addingRoom = false;
   selectEditRoom(ui.room);
   editStatus("", false, "#privacy-status");
-  const label = field === "exclude_zones" ? "privézone" : "zone";
-  editStatus(roomEd.drawing ? `Sleep binnen de geselecteerde ruimte om een ${label} te tekenen.` : "");
+  const hint = field === "exclude_zones" ? "drawPrivateZone" : "drawZone";
+  editStatus(roomEd.drawing ? hint : "");
   render();
 }
 
@@ -875,7 +894,7 @@ function initRoomEditor() {
     const name = form.elements.name.value.trim();
     const floor = ui.state.floors.find((f) => f.id === ui.floor);
     if (!name || !floor) {
-      editStatus("Vul een naam in en kies een verdieping.", true);
+      editStatus("nameAndFloorRequired", true);
       return;
     }
     const { width, depth } = form.elements;
@@ -915,7 +934,7 @@ function initRoomEditor() {
     } else if (input.id === "wall-margin") {
       const margin = input.valueAsNumber;
       if (!Number.isFinite(margin) || margin < 0 || margin > 3) {
-        editStatus("Vul een marge tussen 0 en 3 m in.", true, "#privacy-status");
+        editStatus("invalidWallMargin", true, "#privacy-status");
       } else if (margin !== (room.shared_wall_margin ?? DEFAULT_SHARED_WALL_MARGIN)) {
         void savePrivacySetting(room, { shared_wall_margin: margin });
       } else {
@@ -926,7 +945,7 @@ function initRoomEditor() {
       if (!zone) return;
       const name = input.value.trim();
       if (!name) {
-        editStatus("Vul een naam voor de privézone in.", true, "#privacy-status");
+        editStatus("privateZoneNameRequired", true, "#privacy-status");
       } else if (name !== zone.name) {
         const zones = roomZones(room, "exclude_zones").map((z, i) => ({
           ...zoneData(z), name: i === roomEd.zone.index ? name : z.name,
@@ -953,13 +972,13 @@ function initRoomEditor() {
     const { name, floor, newFloor } = e.target.elements;
     const value = name.value.trim();
     if (!value) {
-      editStatus("Vul een naam in.", true);
+      editStatus("nameRequired", true);
       return;
     }
     if (e.target.id === "room-details") {
       const destination = floor.value || newFloor.value.trim();
       if (!destination) {
-        editStatus("Vul de naam van de nieuwe verdieping in.", true);
+        editStatus("newFloorNameRequired", true);
         return;
       }
       const update = {};
@@ -980,7 +999,7 @@ function initRoomEditor() {
     const room = selectedRoom();
     if (e.target.id === "new-private-zone") {
       toggleZoneDrawing("exclude_zones");
-    } else if (e.target.id === "delete-room" && confirm(`Ruimte ‘${room.name}’ verwijderen?`)) {
+    } else if (e.target.id === "delete-room" && confirm(t("confirmDeleteRoom", { name: room.name }))) {
       void saveRoom("DELETE", room.id, null, () => selectEditRoom(null));
     } else if (e.target.id === "delete-zone" && selectedZone(room, "zones")) {
       const zones = room.zones.filter((_, i) => i !== roomEd.zone.index).map(zoneData);
@@ -1006,8 +1025,10 @@ function initRoomEditor() {
     const button = e.target.closest("[data-suggestion]");
     const room = selectedRoom();
     if (!button || !room) return;
-    const suggestion = roomSuggestions(room.id)[Number(button.dataset.suggestion)];
-    if (!suggestion || room.zones.some((z) => sameZone(z, suggestion))) return;
+    const source = roomSuggestions(room.id)[Number(button.dataset.suggestion)];
+    if (!source) return;
+    const suggestion = localizeSuggestion(source);
+    if (hasSuggestion(room, suggestion)) return;
     const zones = [...room.zones.map(zoneData), zoneData(suggestion)];
     void saveRoom("PUT", room.id, { zones }, () => {
       roomEd.drawing = false;
@@ -1016,16 +1037,16 @@ function initRoomEditor() {
   });
   $("#activity-reset").addEventListener("click", async () => {
     const room = selectedRoom();
-    if (!room || roomEd.resetting || !confirm(`Activiteit in ‘${room.name}’ wissen?`)) return;
+    if (!room || roomEd.resetting || !confirm(t("confirmClearActivity", { room: room.name }))) return;
     roomEd.resetting = room.id;
-    editStatus("Activiteit wissen…");
+    editStatus("clearingActivity");
     render();
     try {
       await api("DELETE", `${roomUrl(room.id)}/activity`);
       roomEd.activity.delete(room.id);
       editStatus();
     } catch (err) {
-      editStatus(`Activiteit wissen mislukt. ${err.message}`, true);
+      editStatus("clearActivityFailed", true, "#room-edit-status", { detail: err.message });
     } finally {
       roomEd.resetting = null;
       render();

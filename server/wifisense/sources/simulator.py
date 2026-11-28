@@ -29,12 +29,12 @@ BODY = {"walking": (0.0, 1.8, 1.0), "standing": (0.0, 1.8, 0.25),
 
 NODE_LAYOUT = [
     # Alternate low nodes at outlet height and high nodes at shelf or cabinet height.
-    ("laag-1", 0.0, 0.0, 0.5),
-    ("hoog-1", 1.0, 0.0, 1.7),
-    ("laag-2", 1.0, 0.5, 0.5),
-    ("hoog-2", 1.0, 1.0, 1.7),
-    ("laag-3", 0.0, 1.0, 0.5),
-    ("hoog-3", 0.0, 0.5, 1.7),
+    ("low-1", 0.0, 0.0, 0.5),
+    ("high-1", 1.0, 0.0, 1.7),
+    ("low-2", 1.0, 0.5, 0.5),
+    ("high-2", 1.0, 1.0, 1.7),
+    ("low-3", 0.0, 1.0, 0.5),
+    ("high-3", 0.0, 0.5, 1.7),
 ]
 
 SIM_MAC_PREFIX = "02:51"
