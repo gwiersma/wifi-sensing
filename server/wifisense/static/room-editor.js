@@ -33,7 +33,8 @@ function applyFloorChanges(st) {
   let { rooms } = st;
   for (const [id, { saved, expires }] of floorEd.changes) {
     const live = floors.get(id);
-    const confirmed = saved ? live?.name === saved.name && live.level === saved.level : !live;
+    const confirmed = saved ? live?.name === saved.name && live.level === saved.level &&
+      JSON.stringify(live.plan ?? null) === JSON.stringify(saved.plan ?? null) : !live;
     if (confirmed || Date.now() > expires) {
       floorEd.changes.delete(id);
     } else if (!saved) {
@@ -48,7 +49,302 @@ function applyFloorChanges(st) {
   return { ...st, rooms, floors: [...floors.values()].sort((a, b) => a.level - b.level) };
 }
 
+// ------------------------------------------------------------- floor plan image
+// The image is only a tracing guide beneath the meter grid. Rooms and boxes still snap to the grid.
+const PLAN_TYPES = ["image/png", "image/jpeg", "image/svg+xml"];
+const MAX_PLAN_BYTES = 10 * 1024 * 1024;
+const planEd = { mode: null, points: [], floor: null, opacity: null, sizes: new Map() };
+
+const floorPlanUrl = (floor) => `/api/floors/${encodeURIComponent(floor.id)}/plan?v=${floor.plan.version}`;
+const hasPlanImage = (floor) => !!floor?.plan?.format;
+const planRound = (v, d = 3) => Number(v.toFixed(d));
+
+// Map an image pixel to floor meters: translate(x0, y0) · rotate · scale.
+function planToFloor(p, px, py) {
+  const a = p.rotation_deg * Math.PI / 180, s = p.scale_m_per_px;
+  return {
+    x: p.x0 + (Math.cos(a) * px - Math.sin(a) * py) * s,
+    y: p.y0 + (Math.sin(a) * px + Math.cos(a) * py) * s,
+  };
+}
+
+function floorPlanSize(url) {
+  let entry = planEd.sizes.get(url);
+  if (!entry) {
+    entry = { width: 0, height: 0, loaded: false };
+    planEd.sizes.set(url, entry);
+    const img = new Image();
+    img.onload = () => {
+      // An SVG without width and height has no intrinsic size.
+      entry.width = img.naturalWidth || 1000;
+      entry.height = img.naturalHeight || 1000;
+      entry.loaded = true;
+      render();
+    };
+    img.onerror = () => {
+      entry.error = true;
+      render();
+    };
+    img.src = url;
+  }
+  return entry.loaded ? entry : null;
+}
+
+function floorPlanShown(floor) {
+  if (ui.floor === "__all" || !hasPlanImage(floor)) return false;
+  return (roomEd.active && !ui.editing) || $("#opt-floorplan").checked;
+}
+
+// Draw the image and calibration marks. Return its floor bounds in meters when shown.
+function renderFloorPlanLayer() {
+  const floor = selectedFloor();
+  const p = floor?.plan;
+  const size = floorPlanShown(floor) ? floorPlanSize(floorPlanUrl(floor)) : null;
+  plan.classList.toggle("has-floorplan", !!size);
+  plan.classList.toggle("plan-calibrating", !!planEd.mode);
+  if (!size) {
+    renderMarkup($("#plan-image"), "");
+    renderMarkup($("#plan-marks"), "");
+    return null;
+  }
+  const opacity = planEd.opacity ?? p.opacity;
+  renderMarkup($("#plan-image"), `<image href="${esc(floorPlanUrl(floor))}" width="${size.width}" height="${size.height}"
+    preserveAspectRatio="none" opacity="${opacity}"
+    transform="translate(${p.x0 * S} ${p.y0 * S}) rotate(${p.rotation_deg}) scale(${p.scale_m_per_px * S})"/>`);
+  const marks = planEd.points.map((pt) => planToFloor(p, pt.x, pt.y));
+  renderMarkup($("#plan-marks"), (marks.length === 2
+    ? `<line class="plan-mark-line" x1="${marks[0].x * S}" y1="${marks[0].y * S}" x2="${marks[1].x * S}" y2="${marks[1].y * S}"/>` : "")
+    + marks.map((m) => `<circle class="plan-mark" cx="${m.x * S}" cy="${m.y * S}" r="7"/>`).join(""));
+  const corners = [[0, 0], [size.width, 0], [0, size.height], [size.width, size.height]]
+    .map(([x, y]) => planToFloor(p, x, y));
+  return {
+    minX: Math.min(...corners.map((c) => c.x)), maxX: Math.max(...corners.map((c) => c.x)),
+    minY: Math.min(...corners.map((c) => c.y)), maxY: Math.max(...corners.map((c) => c.y)),
+  };
+}
+
+function stopPlanCalibration() {
+  planEd.mode = null;
+  planEd.points = [];
+}
+
+function startPlanCalibration(mode) {
+  const again = planEd.mode === mode;
+  stopPlanCalibration();
+  if (!again) {
+    stopRoomDrawing();
+    roomEd.drawing = false;
+    roomEd.box = null;
+    planEd.mode = mode;
+  }
+  editStatus(again ? "" : mode === "scale" ? "calibrateFirstPoint" : "clickPlanOrigin", false, "#floor-status");
+  render();
+}
+
+// Handle a click on the plan while calibrating. Return true when the click was used.
+function floorPlanPointer(e) {
+  if (!planEd.mode) return false;
+  e.preventDefault();
+  const floor = selectedFloor();
+  const img = $("#plan-image image");
+  if (!img || !hasPlanImage(floor)) {
+    stopPlanCalibration();
+    render();
+    return true;
+  }
+  const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(img.getScreenCTM().inverse());
+  if (planEd.mode === "origin") {
+    // The clicked pixel becomes 0,0 on the grid.
+    const offset = planToFloor({ ...floor.plan, x0: 0, y0: 0 }, pt.x, pt.y);
+    stopPlanCalibration();
+    void savePlan(floor, "savingFloorPlan", () => api("PUT", `${floorUrl(floor)}/plan-calibration`,
+      { x0: planRound(-offset.x), y0: planRound(-offset.y) }));
+    return true;
+  }
+  if (planEd.points.length >= 2) planEd.points = [];
+  planEd.points.push({ x: pt.x, y: pt.y });
+  editStatus(planEd.points.length === 1 ? "calibrateSecondPoint" : "calibrateEnterDistance", false, "#floor-status");
+  render();
+  if (planEd.points.length === 2) $("#floorplan-distance")?.focus();
+  return true;
+}
+
+const floorUrl = (floor) => `/api/floors/${encodeURIComponent(floor.id)}`;
+
+async function savePlan(floor, statusKey, request) {
+  if (floorControlsLocked()) return;
+  roomEd.busy = true;
+  editStatus(statusKey, false, "#floor-status");
+  render();
+  try {
+    const saved = await request();
+    floorEd.changes.set(floor.id, { saved, expires: Date.now() + 5000 });
+    editStatus("", false, "#floor-status");
+  } catch (err) {
+    editStatus("saveFailed", true, "#floor-status", { detail: err.message });
+  } finally {
+    planEd.opacity = null;
+    roomEd.busy = false;
+    render();
+  }
+}
+
+function uploadFloorPlan(floor, file) {
+  if (!PLAN_TYPES.includes(file.type)) {
+    editStatus("floorPlanWrongType", true, "#floor-status");
+    return;
+  }
+  if (file.size > MAX_PLAN_BYTES) {
+    editStatus("floorPlanTooLarge", true, "#floor-status");
+    return;
+  }
+  const body = new FormData();
+  body.append("file", file);
+  stopPlanCalibration();
+  void savePlan(floor, "uploadingFloorPlan", () => api("PUT", `${floorUrl(floor)}/plan`, body));
+}
+
+function applyPlanScale(floor) {
+  const input = $("#floorplan-distance");
+  const meters = input.valueAsNumber;
+  const [a, b] = planEd.points;
+  if (!Number.isFinite(meters) || meters <= 0) {
+    editStatus("invalidDistance", true, "#floor-status");
+    input.focus();
+    return;
+  }
+  const pixels = Math.hypot(b.x - a.x, b.y - a.y);
+  if (pixels < 1) {
+    editStatus("samePoints", true, "#floor-status");
+    planEd.points = [];
+    render();
+    return;
+  }
+  const scale = Number((meters / pixels).toPrecision(6));
+  // Keep the first point where it is on the floor.
+  const fixed = planToFloor(floor.plan, a.x, a.y);
+  const moved = planToFloor({ ...floor.plan, x0: 0, y0: 0, scale_m_per_px: scale }, a.x, a.y);
+  stopPlanCalibration();
+  void savePlan(floor, "savingFloorPlan", () => api("PUT", `${floorUrl(floor)}/plan-calibration`, {
+    scale_m_per_px: scale, x0: planRound(fixed.x - moved.x), y0: planRound(fixed.y - moved.y),
+  }));
+}
+
+function renderFloorPlanEditor() {
+  const floor = selectedFloor();
+  const el = $("#floorplan-form");
+  const show = roomEd.active && !!floor && !floorEd.creating && ui.floor !== "__all";
+  if (!show || planEd.floor !== floor?.id || !hasPlanImage(floor) || roomEd.drawingRoom || roomEd.drawing) {
+    if (planEd.mode) editStatus("", false, "#floor-status");
+    stopPlanCalibration();
+  }
+  planEd.floor = floor?.id ?? null;
+  const live = $("#opt-floorplan").closest("label");
+  live.hidden = roomEd.active || !hasPlanImage(floor) || ui.floor === "__all";
+  el.hidden = !show;
+  if (!show) {
+    renderMarkup(el, "");
+    return;
+  }
+  const p = floor.plan;
+  const image = hasPlanImage(floor);
+  const pressed = (mode) => `aria-pressed="${planEd.mode === mode}"`;
+  const field = (key, label, step, extra = "") => `<label><span data-i18n="${label}"></span>
+    <input type="number" data-plan="${key}" step="${step}" value="${p[key]}" required ${extra}></label>`;
+  renderMarkup(el, `<fieldset aria-labelledby="floorplan-title" aria-describedby="floorplan-hint">
+    <h3 id="floorplan-title" data-i18n="floorPlan"></h3>
+    <p class="hint" id="floorplan-hint" data-i18n="floorPlanHint"></p>
+    <div class="row">
+      <label class="file-button"><span data-i18n="${image ? "replaceFloorPlan" : "uploadFloorPlan"}"></span>
+        <input type="file" id="floorplan-file" accept="image/png,image/jpeg,image/svg+xml,.png,.jpg,.jpeg,.svg"></label>
+      ${image ? `<button type="button" id="floorplan-scale" class="ghost" ${pressed("scale")} data-i18n="calibrateScale"></button>
+      <button type="button" id="floorplan-origin" class="ghost" ${pressed("origin")} data-i18n="setPlanOrigin"></button>
+      <button type="button" id="floorplan-remove" class="ghost" data-i18n="removeFloorPlan"></button>` : ""}
+    </div>
+    ${planEd.mode === "scale" && planEd.points.length === 2 ? `<div class="row floorplan-distance">
+      <label><span data-i18n="calibrateDistance"></span>
+        <input type="number" id="floorplan-distance" min="0.01" step="any" required></label>
+      <button type="button" id="floorplan-apply-scale" data-i18n="applyScale"></button>
+    </div>` : ""}
+    ${planEd.mode ? `<button type="button" id="floorplan-cancel" class="link" data-i18n="cancel"></button>` : ""}
+    ${image ? `<div class="floorplan-fields">
+      <label><span data-i18n="floorPlanOpacity"></span>
+        <input type="range" id="floorplan-opacity" min="0" max="1" step="0.05" value="${p.opacity}"></label>
+      ${field("x0", "floorPlanX", "0.1")}
+      ${field("y0", "floorPlanY", "0.1")}
+      ${field("rotation_deg", "floorPlanRotation", "0.5", 'min="-360" max="360"')}
+      ${field("scale_m_per_px", "floorPlanScale", "any", 'min="0.000001"')}
+    </div>` : ""}
+  </fieldset>`);
+  el.querySelector("fieldset").disabled = !!floorControlsLocked();
+}
+
+function initFloorPlanEditor() {
+  const live = $("#opt-floorplan");
+  live.checked = pref("#opt-floorplan", "true") === "true";
+  live.addEventListener("change", () => {
+    setPref("#opt-floorplan", String(live.checked));
+    render();
+  });
+  const el = $("#floorplan-form");
+  el.addEventListener("change", (e) => {
+    const floor = selectedFloor();
+    if (!floor) return;
+    const input = e.target;
+    if (input.id === "floorplan-file") {
+      const [file] = input.files;
+      input.value = "";
+      if (file) uploadFloorPlan(floor, file);
+    } else if (input.id === "floorplan-opacity") {
+      void savePlan(floor, "savingFloorPlan", () =>
+        api("PUT", `${floorUrl(floor)}/plan-calibration`, { opacity: input.valueAsNumber }));
+    } else if (input.dataset.plan) {
+      if (!input.checkValidity() || !Number.isFinite(input.valueAsNumber)) {
+        input.reportValidity();
+        return;
+      }
+      void savePlan(floor, "savingFloorPlan", () =>
+        api("PUT", `${floorUrl(floor)}/plan-calibration`, { [input.dataset.plan]: input.valueAsNumber }));
+    }
+  });
+  el.addEventListener("input", (e) => {
+    if (e.target.id !== "floorplan-opacity") return;
+    planEd.opacity = e.target.valueAsNumber;
+    renderPlan(ui.state);
+  });
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.id === "floorplan-distance") {
+      e.preventDefault();
+      applyPlanScale(selectedFloor());
+    } else if (e.key === "Enter" && e.target.dataset.plan) {
+      e.preventDefault();
+      e.target.blur();
+    } else if (e.key === "Escape" && planEd.mode) {
+      stopPlanCalibration();
+      editStatus("", false, "#floor-status");
+      render();
+    }
+  });
+  el.addEventListener("click", (e) => {
+    const floor = selectedFloor();
+    const id = e.target.id;
+    if (!floor) return;
+    if (id === "floorplan-scale") startPlanCalibration("scale");
+    else if (id === "floorplan-origin") startPlanCalibration("origin");
+    else if (id === "floorplan-apply-scale") applyPlanScale(floor);
+    else if (id === "floorplan-cancel") {
+      stopPlanCalibration();
+      editStatus("", false, "#floor-status");
+      render();
+    } else if (id === "floorplan-remove" && confirm(t("confirmRemoveFloorPlan", { name: floor.name }))) {
+      stopPlanCalibration();
+      void savePlan(floor, "savingFloorPlan", () => api("DELETE", `${floorUrl(floor)}/plan`));
+    }
+  });
+}
+
 function renderFloorEditor() {
+  renderFloorPlanEditor();
   const floor = selectedFloor();
   const form = $("#floor-form");
   const creating = floorEd.creating;
@@ -105,6 +401,7 @@ async function saveFloor(method, id, body) {
 }
 
 function initFloorEditor() {
+  initFloorPlanEditor();
   const form = $("#floor-form");
   form.addEventListener("submit", (e) => {
     e.preventDefault();
