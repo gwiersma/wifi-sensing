@@ -180,6 +180,11 @@ class Detection(BaseModel):
     knn_k: int = 5
 
 
+class Calibration(BaseModel):
+    auto_after_s: float = Field(default=600, ge=0)
+    auto_interval_h: float = Field(default=24, gt=0)
+
+
 class Mqtt(BaseModel):
     enabled: bool = False
     host: str = "localhost"
@@ -202,6 +207,7 @@ class Config(BaseModel):
     rooms: list[Room] = Field(default_factory=list)
     sources: Sources = Sources()
     detection: Detection = Detection()
+    calibration: Calibration = Calibration()
     mqtt: Mqtt = Mqtt()
     web: Web = Web()
     data_dir: str = "/data"
