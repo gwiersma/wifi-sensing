@@ -48,7 +48,8 @@ class HomeAssistantMqtt:
         self.client.on_message = self._on_message
         self.client.on_disconnect = self._on_disconnect
         self.connected = False
-        self._topics: set[str] = set()      # Published discovery topics
+        self._topics: set[str] = set()
+        self._fall_events_sent: dict[str, int] = {}      # Published discovery topics
 
     def T(self, key: str, **kw) -> str:
         return t(self.full.language, key, **kw)
@@ -141,6 +142,15 @@ class HomeAssistantMqtt:
             "name": self.T("motion_level"), "state_topic": st, "state_class": "measurement",
             "icon": "mdi:motion-sensor", "entity_category": "diagnostic",
             "value_template": "{{ value_json.motion_level }}"})
+        if self.full.detection.fall_detection:
+            self._entity("binary_sensor", f"{k}_possible_fall", dev, {
+                "name": self.T("possible_fall"), "device_class": "safety", "state_topic": st,
+                "value_template": "{{ 'ON' if value_json.possible_fall else 'OFF' }}",
+                "json_attributes_topic": st,
+                "json_attributes_template": "{{ {'fall': value_json.fall} | tojson }}"})
+            self._entity("button", f"{k}_reset_fall", dev, {
+                "name": self.T("reset_fall"), "icon": "mdi:alarm-light-off",
+                "command_topic": f"{self.base}/room/{room.id}/cmd/reset_fall", "payload_press": "1"})
         self._entity("sensor", f"{k}_breathing_rate", dev, {
             "name": self.T("breathing_rate"), "state_topic": st, "state_class": "measurement",
             "icon": "mdi:lungs", "unit_of_measurement": "breaths/min",
@@ -210,8 +220,15 @@ class HomeAssistantMqtt:
             payload = {
                 "presence": r["presence"], "count": r["count"], "motion_level": r["motion_level"],
                 "breathing_bpm": r.get("breathing_bpm"),
+                "possible_fall": r.get("possible_fall", False), "fall": r.get("fall"),
                 "floor": r["floor"], "postures": r["posture_counts"],
                 "persons": [{k: p[k] for k in ("id", "x", "y", "posture", "confidence")} for p in r["persons"]],
                 "zones": {z["name"]: {"count": z["count"], "occupied": z["occupied"]} for z in r["zones"]},
             }
             self.client.publish(f"{self.base}/room/{r['id']}/state", json.dumps(payload))
+            # one event per confirmed fall (for automations that want a trigger, not a state)
+            fall = r.get("fall")
+            if fall and fall.get("event_id") != self._fall_events_sent.get(r["id"]):
+                self._fall_events_sent[r["id"]] = fall.get("event_id")
+                self.client.publish(f"{self.base}/room/{r['id']}/event",
+                                    json.dumps({"type": "fall", "room": r["id"], **fall}))

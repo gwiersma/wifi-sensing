@@ -31,6 +31,16 @@ class PostureFeatures:
     high: float          # Disturbance on nearby high links
     speed: float         # Tracker speed in m/s
     has_height: bool     # Whether both low and high links are nearby
+    mid: float = 0.0     # Disturbance on nearby links at 0.75-1.35 m (at the person)
+    has_mid: bool = False
+
+    @property
+    def mid_rel(self) -> float:
+        return self.mid / (self.low + 1e-6)
+
+    @property
+    def high_rel(self) -> float:
+        return self.high / (self.low + 1e-6)
 
     @property
     def high_ratio(self) -> float:
@@ -41,24 +51,29 @@ class PostureFeatures:
         return np.array([
             np.log1p(self.motion), np.log1p(self.static), self.motion / tot,
             np.log1p(self.low), np.log1p(self.high), self.high_ratio,
-            min(self.speed, 2.0),
+            min(self.speed, 2.0), np.log1p(self.mid), min(self.mid_rel, 3.0), min(self.high_rel, 3.0),
         ], dtype=float)
 
 
 def heuristic(f: PostureFeatures) -> tuple[str, float]:
-    moving = f.speed > 0.35 or (f.motion > 3.0 and f.motion > 1.5 * f.static)
-    if moving:
-        return "walking", min(0.9, 0.5 + f.speed)
-    if f.has_height and (f.low + f.high) > 0.5:
-        r = f.high_ratio
-        if r > 0.42:
-            return "standing", 0.5 + min(0.4, (r - 0.42))
-        if r > 0.18:
-            return "sitting", 0.55
-        return "lying", 0.5 + min(0.4, (0.18 - r) * 2)
-    # Without height information, small movements such as gestures or breathing
-    # with little displacement usually indicate sitting.
-    if f.motion > 1.5:
+    """Thresholds calibrated on simulator feature distributions (see evaluate.py).
+
+    Height bands are relative to the low band, which every posture disturbs:
+    standing reaches the high band, sitting the middle band, lying neither.
+    """
+    # speed alone is not enough: tracker jumps (e.g. during a fall) fake speed
+    if f.motion > 2.0 or (f.speed > 0.35 and f.motion > 0.8):
+        return "walking", min(0.9, 0.5 + max(f.speed, f.motion / 10))
+    if f.has_height and f.low > 0.5:
+        hr, mr = f.high_rel, f.mid_rel
+        if hr > 0.85:
+            return "standing", float(min(0.9, 0.5 + (hr - 0.85)))
+        if hr < 0.55 and (not f.has_mid or mr < 0.9):
+            return "lying", float(min(0.9, 0.5 + (0.55 - hr) * 2))
+        return "sitting", 0.55
+    # Without height information, small movements with little displacement
+    # usually indicate sitting.
+    if f.motion > 1.0:
         return "standing", 0.35
     return "sitting", 0.35
 
@@ -115,10 +130,15 @@ class PostureModel:
         if len(self.samples) < 2 * self.k or len(labels) < 2:
             self._X = None
             return
-        X = np.array([x for _, x in self.samples], dtype=float)
+        dim = len(PostureFeatures(0, 0, 0, 0, 0, False).vector())
+        usable = [(l, x) for l, x in self.samples if len(x) == dim]
+        if len(usable) < 2 * self.k or len({l for l, _ in usable}) < 2:
+            self._X = None
+            return
+        X = np.array([x for _, x in usable], dtype=float)
         self._mu, self._sd = X.mean(axis=0), X.std(axis=0) + 1e-6
         self._X = (X - self._mu) / self._sd
-        self._y = [l for l, _ in self.samples]
+        self._y = [l for l, _ in usable]
 
     # ------------------------------------------------------------ prediction
     def predict(self, f: PostureFeatures) -> tuple[str, float, str]:

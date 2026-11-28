@@ -111,6 +111,25 @@ you go. If you open an issue, attach it.
 - [ ] The rate is within ±2 breaths/min of the manual count for at least 2 of the 3 positions.
 - [ ] No rate is shown while walking, or in an empty room over 10 minutes.
 
+### Phase 3c: fall detection (30 min, safely)
+
+**Safety first:** never really fall. Put a thick mattress or exercise mats on
+the floor. Go down quickly but in control: knees first, then lie down, within
+~2 seconds. Use a spot outside couch and bed zones.
+
+| # | Scenario | Expected |
+|---|---|---|
+| 3c-1 | Quick drop onto the mat, stay lying 45 s | *Possible fall* ON after ~30 s, one MQTT event |
+| 3c-2 | Same, but get up after 10 s | no alarm |
+| 3c-3 | Sit on the floor first (10 s), then lie down | no alarm |
+| 3c-4 | Lie down on the couch/bed (zone with `allow_lying`) | no alarm |
+| 3c-5 | Press *Reset fall alarm* after 3c-1 | sensor OFF |
+
+**Pass:**
+- [ ] 3c-1 triggers in at least 4 of 5 attempts.
+- [ ] 3c-2 to 3c-4 never trigger.
+- [ ] Over the week-long soak test (phase 7): zero false fall alarms.
+
 ## Phase 4: multiple people (1 h, two or three people)
 
 **Goal:** know the counting limits.
@@ -187,6 +206,7 @@ Wi-Fi: <router/mesh model>, channel <n>, BSSID lock: yes/no, TX power: <dBm>
 | 2 Presence | pass/fail | false positives: …, still-person retention: …% |
 | 3 Position/posture | pass/fail | median error: … m, posture: …% (before/after training) |
 | 3b Breathing | pass/fail | error vs. manual count at 1/2/3 m: … |
+| 3c Falls | pass/fail | detected …/5, false alarms … |
 | 4 Multi-person | pass/fail | 4a …%, 4b …, 4c …%, 4d … |
 | 5 Multi-room/floor | pass/fail | ghost detections: … |
 | 6 Home Assistant | pass/fail | |

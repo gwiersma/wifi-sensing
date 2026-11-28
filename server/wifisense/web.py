@@ -222,6 +222,14 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
             raise HTTPException(400, str(e)) from e
         return {"ok": True}
 
+    @app.post("/api/rooms/{room_id}/reset-fall")
+    async def reset_fall(room_id: str):
+        try:
+            engine.reset_fall(room_id)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        return {"ok": True}
+
     @app.get("/api/rooms/{room_id}/activity")
     async def activity(room_id: str):
         """Return the activity map (0–255 per cell and posture) and suggested zones."""

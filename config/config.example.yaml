@@ -34,7 +34,7 @@ rooms:
       - {id: lr-low-3,  mac: "aa:bb:cc:00:00:05", x: 0.0, y: 4.5, z: 0.5}
       - {id: lr-high-3, mac: "aa:bb:cc:00:00:06", x: 0.0, y: 2.2, z: 1.7}
     zones:
-      - {name: Couch, x: 0.3, y: 2.8, width: 2.5, depth: 1.4}
+      - {name: Couch, x: 0.3, y: 2.8, width: 2.5, depth: 1.4, allow_lying: true}   # lying here is never a fall
       - {name: Dining table, x: 3.5, y: 0.5, width: 2.0, depth: 1.5}
     # An L-shaped room is a set of boxes (room coordinates); omit for a plain rectangle:
     # areas:
@@ -68,7 +68,7 @@ rooms:
       - {id: bed-low-2,  mac: "aa:bb:cc:00:01:03", x: 4.0, y: 3.5, z: 0.5}
       - {id: bed-high-2, mac: "aa:bb:cc:00:01:04", x: 0.0, y: 3.5, z: 1.7}
     zones:
-      - {name: Bed, x: 1.0, y: 1.0, width: 2.0, depth: 1.6}
+      - {name: Bed, x: 1.0, y: 1.0, width: 2.0, depth: 1.6, allow_lying: true}
 
 sources:
   udp:

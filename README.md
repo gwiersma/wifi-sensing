@@ -51,7 +51,7 @@ Expect presence to be solid and counting/posture to be estimates; see
 | | |
 |---|---|
 | Nodes | ESP32, ESP32-S3, ESP32-C3 or ESP32-C6. S3/C6 with an external antenna work best. **Not** ESP8266 boards (Wemos D1, NodeMCU): they have no CSI. Pin-compatible alternatives: *D1 mini ESP32*, *Lolin S3/C3 mini*. |
-| Per room | At least 3, ideally 4–6, alternating low and high. |
+| Per room | At least 3, ideally 4: two low (~0.5 m, at the outlet) and two high (~1.7 m). No separate middle node needed: the diagonal links between low and high nodes cover middle heights. A third height (~1.2 m) only helps for adult/child estimation. |
 | Host | Anything that runs a container: Raspberry Pi 4/5, NUC, NAS, HA host. |
 
 ## Quick start
@@ -246,6 +246,16 @@ Simulation results for one room with 6 nodes
   breaths/min at home, and nothing at all when two people share one spot (e.g.
   one bed). **Not a medical device.** Heart rate is deliberately not derived
   from WiFi: see the mmWave radar issue.
+- **Possible fall** (per room, **experimental, off by default**: set
+  `detection.fall_detection: true`). In simulation it catches ~70 % of falls
+  with ~2 false alarms per 30 min of very lying-heavy activity. Training
+  postures per house should help. Someone goes from upright to lying on the
+  floor within ~2.5 s (no sitting phase in between) and is still down after
+  30 s. Lying down on purpose (sitting first) or inside a zone marked
+  `allow_lying` (couch, bed) does not trigger it. HA gets a `binary_sensor`,
+  a one-shot MQTT event (`<base>/room/<id>/event`) and a reset button. This is
+  an **assistive signal, not a certified fall alarm**. Check it with the test
+  plan before relying on it.
 - Real homes differ from simulation. Please share results from the test plan.
 
 ## Using a Linux WiFi adapter
