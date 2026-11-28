@@ -453,3 +453,72 @@ def test_breathing_in_home_assistant(house):
     _run(cfg, sim, eng, t0, 3)
     ha.publish(eng.state)
     assert "breathing_bpm" in json.loads(published["wifisense/room/woonkamer/state"])
+
+
+# ------------------------------------------------------------------ falls
+def _fall_setup(seed=2):
+    from wifisense.evaluate import _advance, _sim_house
+    cfg, eng, sim, t = _sim_house(1, seed, fall_detection=True)
+    p = sim.persons["kamer"][0]
+    p.until = t + 1e12
+    t = _advance(cfg, eng, sim, t, 3)
+    eng.start_calibration(20)
+    t = _advance(cfg, eng, sim, t, 25)
+    p.present, p.x, p.y = True, 3.0, 1.2
+    p._new_target(t, 5, 4)
+    p.target, p.until = (3.6, 1.4), 0
+    t = _advance(cfg, eng, sim, t, 8)
+    return cfg, eng, sim, p, t, _advance
+
+
+def test_fall_is_detected_and_published_once():
+    from wifisense.mqtt_ha import HomeAssistantMqtt
+    cfg, eng, sim, p, t, advance = _fall_setup()
+    p.posture, p.target = "walking", (4.2, 1.6)   # still walking when it happens
+    p.fall(t)
+    t = advance(cfg, eng, sim, t, cfg.detection.fall_confirm_s + 10)
+    room = eng.state["rooms"][0]
+    assert room["possible_fall"] and room["fall"]["event_id"] == 1
+
+    events = []
+
+    class FakeClient:
+        def publish(self, topic, payload=None, retain=False):
+            if topic.endswith("/event"):
+                events.append(json.loads(payload))
+
+    ha = HomeAssistantMqtt(cfg, lambda *a: None)
+    ha.client, ha.connected = FakeClient(), True
+    ha.publish(eng.state)
+    ha.publish(eng.state)
+    assert len(events) == 1 and events[0]["type"] == "fall"
+
+    eng.reset_fall("kamer")
+    advance(cfg, eng, sim, t, 1)
+    assert not eng.state["rooms"][0]["possible_fall"]
+
+
+@pytest.mark.parametrize("spot", [(1.2, 3.3), (3.5, 1.2)], ids=["on-couch", "on-floor-slowly"])
+def test_lying_down_deliberately_is_not_a_fall(spot):
+    cfg, eng, sim, p, t, advance = _fall_setup(seed=4)
+    p.x, p.y, p.target = spot[0], spot[1], None
+    # sit first, then lie down - the normal way to lie down
+    p.posture, p.next_posture, p.transition_until, p.until = "sitting", "lying", t + 4, 1e12
+    t = advance(cfg, eng, sim, t, cfg.detection.fall_confirm_s + 15)
+    assert eng.state["rooms"][0]["fall_events"] == 0
+
+
+def test_fall_detection_is_opt_in(house):
+    cfg, eng, sim, t0 = house
+    assert cfg.detection.fall_detection is False
+    from wifisense.mqtt_ha import HomeAssistantMqtt
+    published = {}
+
+    class FakeClient:
+        def publish(self, topic, payload=None, retain=False):
+            published[topic] = payload
+
+    ha = HomeAssistantMqtt(cfg, lambda *a: None)
+    ha.client, ha.connected = FakeClient(), True
+    ha._publish_discovery()
+    assert not any("possible_fall" in k for k in published)

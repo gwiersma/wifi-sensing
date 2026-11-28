@@ -69,7 +69,7 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
                 d = [np.hypot(q["x"] - p.x, q["y"] - p.y) for q in room["persons"]]
                 j = int(np.argmin(d))
                 errors.append(d[j])
-                if d[j] < 1.0 and p.posture != "walking":
+                if d[j] < 1.0 and p.posture not in ("walking", "falling"):
                     est = room["persons"][j].get("breathing_bpm")
                     stats["breath_n"] += 1
                     if est is not None:
@@ -77,8 +77,8 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
                         breath_errors.append(abs(est - p.breathing_bpm))
                 if d[j] < 1.0:
                     stats["posture_n"] += 1
-                    stats["posture_ok"] += room["persons"][j]["posture"] == p.posture
-                    confusion[(str(p.posture), room["persons"][j]["posture"])] += 1
+                    stats["posture_ok"] += room["persons"][j]["posture"] == p.truth_posture
+                    confusion[(p.truth_posture, room["persons"][j]["posture"])] += 1
     T = max(stats["ticks"], 1)
     return {
         "persons": persons,
@@ -91,6 +91,91 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
         "breathing_median_error_bpm": float(np.median(breath_errors)) if breath_errors else None,
         "confusion": confusion,
     }
+
+
+def _sim_house(persons: int, seed: int, data_dir: str | None = None, **detection):
+    raw = {"data_dir": data_dir or tempfile.mkdtemp(prefix="wifisense-eval-"),
+           "sources": {"simulator": {"enabled": True, "persons": persons}},
+           "detection": detection,
+           "rooms": [{"name": "Kamer", "width": 5, "depth": 4,
+                      "zones": [{"name": "Couch", "x": 0.2, "y": 2.8, "width": 2.2, "depth": 1.0,
+                                 "allow_lying": True}]}]}
+    cfg = Config.model_validate(raw)
+    prepare_config(cfg)
+    eng = Engine(cfg)
+    t0 = 1000.0
+    sim = Simulator(cfg, eng.ingest, lambda r, p: eng.sim_truth.__setitem__(r, p), seed=seed, start=t0)
+    return cfg, eng, sim, t0
+
+
+def _advance(cfg, eng, sim, t: float, seconds: float, on_tick=None) -> float:
+    rate = cfg.sources.simulator.rate_hz
+    dt = 1 / rate
+    every = max(1, int(round(rate / cfg.detection.tick_hz)))
+    n = 0
+    end = t + seconds
+    while t < end:
+        t += dt
+        n += 1
+        sim.step(t, dt)
+        if n % every == 0:
+            st = eng.tick(t)
+            if on_tick:
+                on_tick(t, st)
+    return t
+
+
+def evaluate_falls(falls: int = 20, normal_minutes: float = 30.0, seed: int = 1, **detection) -> dict:
+    """Detection rate on simulated falls, and false alarms during normal activity."""
+    detection = {"fall_detection": True, **detection}
+    rng = np.random.default_rng(seed)
+    detected, latencies = 0, []
+    for i in range(falls):
+        cfg, eng, sim, t = _sim_house(1, seed + i, **detection)
+        p = sim.persons["kamer"][0]
+        p.until = t + 1e12                         # empty room first
+        t = _advance(cfg, eng, sim, t, 3)
+        eng.start_calibration(20)
+        t = _advance(cfg, eng, sim, t, 25)
+        p.present, p.x, p.y = True, 0.3, 2.0        # walk in, walk around
+        p._new_target(t, 5, 4)
+        p.until = 0
+        t = _advance(cfg, eng, sim, t, rng.uniform(8, 20))
+        while p.posture != "walking" or not (2.6 < p.x < 4.6 or p.y < 2.6):   # fall outside the couch
+            t = _advance(cfg, eng, sim, t, 0.5)
+        p.fall(t)
+        fall_t = t
+        hit = {}
+
+        def watch(now, st, hit=hit):
+            if st["rooms"][0]["possible_fall"] and "t" not in hit:
+                hit["t"] = now
+        t = _advance(cfg, eng, sim, t, cfg.detection.fall_confirm_s + 20, watch)
+        if "t" in hit:
+            detected += 1
+            latencies.append(hit["t"] - fall_t)
+
+    false_alarms = 0
+    details: list = []
+    for persons in (1, 2):
+        cfg, eng, sim, t = _sim_house(persons, seed + 100 + persons, **detection)
+        t = _advance(cfg, eng, sim, t, 3)
+        eng.start_calibration(25)
+        alarms: list = []
+        seen = {"n": 0}
+
+        def log_alarm(now, st, alarms=alarms, seen=seen, sim=sim):
+            r = st["rooms"][0]
+            if r["fall_events"] > seen["n"]:
+                seen["n"] = r["fall_events"]
+                alarms.append({"at": r["fall"], "truth": [(round(q.x, 1), round(q.y, 1), q.posture)
+                                                           for q in sim.persons["kamer"] if q.present]})
+        t = _advance(cfg, eng, sim, t, normal_minutes * 60 / 2, log_alarm)
+        false_alarms += eng.state["rooms"][0]["fall_events"]
+        details.extend(alarms)
+    return {"falls": falls, "detected": detected,
+            "latency_median_s": float(np.median(latencies)) if latencies else None,
+            "false_alarms": false_alarms, "normal_minutes": normal_minutes, "false_alarm_details": details}
 
 
 def _print(r: dict) -> None:
@@ -115,9 +200,15 @@ def main() -> None:
     ap.add_argument("--persons", type=int, nargs="+", default=[1, 2, 3])
     ap.add_argument("--duration", type=float, default=300)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--threshold", type=float, default=None, help="presence_threshold overschrijven")
+    ap.add_argument("--threshold", type=float, default=None, help="Override presence_threshold.")
+    ap.add_argument("--falls", type=int, default=0, help="Also evaluate fall detection with N simulated falls.")
     args = ap.parse_args()
     det = {} if args.threshold is None else {"presence_threshold": args.threshold}
+    if args.falls:
+        r = evaluate_falls(args.falls, seed=args.seed, **det)
+        lat = "–" if r["latency_median_s"] is None else f"{r['latency_median_s']:.0f} s"
+        print(f"\n== falls\ndetected            {r['detected']}/{r['falls']} (median latency {lat})")
+        print(f"false alarms        {r['false_alarms']} in {r['normal_minutes']:.0f} min of normal activity")
     for n in args.persons:
         _print(evaluate(n, args.duration, seed=args.seed, **det))
 

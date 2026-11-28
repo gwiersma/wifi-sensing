@@ -45,6 +45,9 @@ class Track:
     breathing_bpm: float | None = None
     breathing_conf: float = 0.0
     still_since: float | None = None
+    raw: deque = field(default_factory=lambda: deque(maxlen=200))  # (time, raw label, local motion)
+    fall_state: str | None = None    # None | "candidate" | "confirmed"
+    fall_since: float = 0.0
 
     @property
     def speed(self) -> float:
@@ -59,6 +62,7 @@ class Tracker:
     def __init__(self, hold_s: float, gate: float = 1.3, merge: float = 0.5):
         self.hold_s, self.gate, self.merge = hold_s, gate, merge
         self.tracks: list[Track] = []
+        self.lost: list[tuple[float, Track]] = []   # recently dropped tracks
 
     def _free_id(self) -> int:
         used = {t.id for t in self.tracks}
@@ -94,12 +98,19 @@ class Tracker:
                 t.strength *= 0.9
         for pi, p in enumerate(peaks):
             if pi not in used_p:
-                self.tracks.append(Track(self._free_id(), p.x, p.y, now, now, p.strength))
+                new = Track(self._free_id(), p.x, p.y, now, now, p.strength)
+                self._inherit(new, now)
+                self.tracks.append(new)
         # Drop stale or one-off tracks and merge overlapping tracks.
         # Drop tracks that have gone stale or never stabilized.
-        self.tracks = [t for t in self.tracks if now - t.last_seen < self.hold_s
-                       and not (t.hits < 3 and now - t.created > 2.0)
-                       and not (t.quality < 0.3 and t.age > 8)]
+        alive = [t for t in self.tracks if now - t.last_seen < self.hold_s
+                 and not (t.hits < 3 and now - t.created > 2.0)
+                 and not (t.quality < 0.3 and t.age > 8)]
+        for t in self.tracks:
+            if t not in alive and t.hits >= 3:
+                self.lost.append((now, t))
+        self.lost = [(ts, t) for ts, t in self.lost if now - ts < 4.0]
+        self.tracks = alive
         keep: list[Track] = []
         for t in sorted(self.tracks, key=lambda t: (-t.hits, t.id)):
             if all(np.hypot(t.x - k.x, t.y - k.y) > self.merge for k in keep):
@@ -109,8 +120,22 @@ class Tracker:
         # This retains a seated person's track if detection briefly drops out.
         return [t for t in self.tracks if t.hits >= 3 and (t.quality >= 0.5 or t.hits >= 40)]
 
+    def _inherit(self, new: Track, now: float) -> None:
+        """A track that reappears where one was just lost is probably the same
+        person: keep its posture history so transitions (e.g. a fall) stay visible."""
+        near = [(np.hypot(t.x - new.x, t.y - new.y), ts, t) for ts, t in self.lost]
+        near = [n for n in near if n[0] < 1.0]
+        if not near:
+            return
+        _d, ts, old = min(near, key=lambda n: n[0])
+        new.raw.extend(old.raw)
+        new.votes.extend(old.votes)
+        new.fall_state, new.fall_since = old.fall_state, old.fall_since
+        self.lost = [(s, t) for s, t in self.lost if t is not old]
+
     def reset(self) -> None:
         self.tracks = []
+        self.lost = []
 
 
 # -------------------------------------------------------------- per room
@@ -136,6 +161,10 @@ class RoomRuntime:
         self._breath_at = 0.0
         self._room_breath_at = 0.0
         self._room_still_since = 0.0
+        self.fall_active = False
+        self.fall_events = 0
+        self.fall_info: dict | None = None
+        self.fall_candidates: list[dict] = []
         self._last_t: float | None = None
 
     @property
@@ -163,6 +192,7 @@ class RoomRuntime:
         for t in self.tracks:
             pf = self._posture_features(t, scores, pos)
             label, conf, method = posture.predict(pf)
+            t.raw.append((now, label, pf.motion))
             t.votes.append((label, conf))
             tally: Counter = Counter()
             for l, c in t.votes:
@@ -183,6 +213,8 @@ class RoomRuntime:
             self._room_still_since = now
         if links is not None and not calibrating:
             self._update_breathing(now, links, pos)
+        if not calibrating and self.cfg.detection.fall_detection:
+            self._update_falls(now)
 
         room_scores = [scores[k].total for k in self.keys]
         strong = sum(1 for s in room_scores if s > 3.0)
@@ -208,6 +240,100 @@ class RoomRuntime:
         if 0 < len(r.nodes) < 3:
             out.append(tr(lang, "warn.few_nodes"))
         return out
+
+    # ---------------------------------------------------------------- falls
+    UPRIGHT = ("standing", "walking")
+
+    @staticmethod
+    def _effective(raw):
+        """Raw labels with 'walking' without motion (tracker jitter) marked as noise."""
+        return [(ts, "noise" if lab == "walking" and m < 1.0 else lab, m) for ts, lab, m in raw]
+
+    @classmethod
+    def _share(cls, raw, since: float, labels) -> float:
+        recent = [lab for (ts, lab, _m) in cls._effective(raw) if ts >= since]
+        return sum(lab in labels for lab in recent) / len(recent) if recent else 0.0
+
+    def _sudden_drop(self, t: Track, now: float) -> float | None:
+        """Start of the current lying period if it followed an upright posture
+        quickly, after movement, and without a deliberate sitting phase."""
+        det = self.cfg.detection
+        raw = self._effective(t.raw)
+        if len(raw) < 8 or self._share(t.raw, now - 2.0, ("lying",)) < 0.75:
+            return None
+        ups = [ts for ts, lab, _m in raw if lab in self.UPRIGHT]
+        if not ups:
+            return None
+        last_up = ups[-1]
+        lying_after = [ts for ts, lab, _m in raw if lab == "lying" and ts > last_up]
+        if not lying_after:
+            return None
+        first_lying = lying_after[0]
+        if first_lying - last_up > det.fall_max_transition_s:
+            return None
+        tick = 1.0 / det.tick_hz
+        sitting = tick * sum(1 for ts, lab, _m in raw if lab == "sitting" and last_up < ts <= first_lying + 1.0)
+        if sitting >= det.fall_min_sitting_s:
+            return None
+        burst = max((m for ts, _lab, m in raw if last_up - 3.0 <= ts <= first_lying), default=0.0)
+        if burst < det.fall_min_burst:
+            return None
+        return first_lying
+
+    def _update_falls(self, now: float) -> None:
+        """Falls are tracked per location, not per track: during and after a fall
+        the tracker may switch tracks or lose the person (lying on the floor only
+        touches low links), but the place where it happened stays the same."""
+        det = self.cfg.detection
+        radius = 1.2
+
+        def near(c, t):
+            return np.hypot(t.x - c["x"], t.y - c["y"]) < radius
+
+        # 1. new candidates from tracks that just dropped to the floor
+        for t in self.tracks:
+            if any(z.allow_lying and z.contains(t.x, t.y) for z in self.room.zones):
+                continue
+            if any(near(c, t) for c in self.fall_candidates):
+                continue
+            start = self._sudden_drop(t, now)
+            if start is not None:
+                self.fall_candidates.append({"since": start, "x": t.x, "y": t.y, "person": t.id,
+                                             "down": 0, "ticks": 0, "confirmed": False})
+
+        # 2. follow up each candidate
+        keep = []
+        for c in self.fall_candidates:
+            close = [t for t in self.tracks if near(c, t)]
+            got_up = any(self._share(t.raw, now - 3.0, self.UPRIGHT) >= 0.6 for t in close)
+            own = next((t for t in self.tracks if t.id == c["person"]), None)
+            walked_away = own is not None and not near(c, own)
+            if got_up or walked_away or not self.presence:
+                continue                                   # cancelled / resolved
+            c["ticks"] += 1
+            others_moving = any(self._share(t.raw, now - 2.0, self.UPRIGHT) >= 0.5 for t in self.tracks)
+            out_of_sight = not close and own is None and not others_moving
+            if out_of_sight or any(self._share(t.raw, now - 1.0, ("lying",)) >= 0.5 for t in close):
+                c["down"] += 1                             # lying there, or out of sight
+            if not c["confirmed"] and now - c["since"] >= det.fall_confirm_s:
+                if c["down"] / max(c["ticks"], 1) < det.fall_min_down_share:
+                    continue                               # mostly not lying: drop it
+                c["confirmed"] = True
+                self.fall_events += 1
+                self.fall_info = {"person": c["person"], "x": round(c["x"], 2), "y": round(c["y"], 2),
+                                  "event_id": self.fall_events}
+            keep.append(c)
+        self.fall_candidates = keep
+        for t in self.tracks:
+            states = [("confirmed" if c["confirmed"] else "candidate") for c in keep if near(c, t)]
+            t.fall_state = "confirmed" if "confirmed" in states else (states[0] if states else None)
+        self.fall_active = any(c["confirmed"] for c in keep)
+
+    def reset_fall(self) -> None:
+        self.fall_active = False
+        self.fall_candidates = []
+        for t in self.tracks:
+            t.fall_state = None
 
     # ------------------------------------------------------------ breathing
     def _update_breathing(self, now: float, links: dict, pos: dict) -> None:
@@ -290,40 +416,44 @@ class RoomRuntime:
         return inside / len(ts) > max_fraction
 
     def _posture_features(self, t: Track, scores, pos) -> PostureFeatures:
+        """Disturbance near the person per height band.
+
+        A link from a low to a high node passes the person at an intermediate
+        height, so each link is binned by its height at the point closest to the
+        person, not by the average of its two nodes."""
         det = self.cfg.detection
-        p = (t.x, t.y)
-        acc = {k: [0.0, 0.0] for k in ("m", "s", "lo", "hi")}
-        lo_w = hi_w = 0.0
+        p = np.array((t.x, t.y))
+        acc = {k: [0.0, 0.0] for k in ("m", "s", "lo", "mid", "hi")}
         for k in self.keys:
             a, b = pos[k[0]], pos[k[1]]
-            w = self.tomo.link_proximity((a.x, a.y), (b.x, b.y), p)
+            w = self.tomo.link_proximity((a.x, a.y), (b.x, b.y), (t.x, t.y))
             if w < 0.05:
                 continue
             sc = scores[k]
             for key, val in (("m", sc.motion), ("s", sc.static)):
                 acc[key][0] += w * val
                 acc[key][1] += w
-            h = (a.z + b.z) / 2
-            if h <= det.low_link_max_height:
-                acc["lo"][0] += w * sc.total
-                acc["lo"][1] += w
-                lo_w += w
-            elif h >= det.high_link_min_height:
-                acc["hi"][0] += w * sc.total
-                acc["hi"][1] += w
-                hi_w += w
+            ab = np.array((b.x - a.x, b.y - a.y))
+            frac = float(np.clip((p - (a.x, a.y)) @ ab / max(ab @ ab, 1e-9), 0.0, 1.0))
+            h = a.z + frac * (b.z - a.z)
+            band = "lo" if h <= det.low_link_max_height else "hi" if h >= det.high_link_min_height else "mid"
+            acc[band][0] += w * sc.total
+            acc[band][1] += w
         mean = lambda v: v[0] / v[1] if v[1] > 0 else 0.0  # noqa: E731
         return PostureFeatures(motion=mean(acc["m"]), static=mean(acc["s"]), low=mean(acc["lo"]),
-                               high=mean(acc["hi"]), speed=t.speed, has_height=lo_w > 0.3 and hi_w > 0.3)
+                               high=mean(acc["hi"]), speed=t.speed,
+                               has_height=acc["lo"][1] > 0.3 and acc["hi"][1] > 0.3,
+                               mid=mean(acc["mid"]), has_mid=acc["mid"][1] > 0.3)
 
     def state(self, now: float, sim_truth: list[dict] | None) -> dict:
         r = self.room
         persons = [{
-            "id": t.id, "label": f"Persoon {t.id}", "x": round(t.x, 2), "y": round(t.y, 2),
+            "id": t.id, "label": f"Person {t.id}", "x": round(t.x, 2), "y": round(t.y, 2),
             "posture": t.posture, "confidence": round(t.confidence, 2), "method": t.method,
             "speed": round(t.speed, 2), "vx": round(t.vx, 2), "vy": round(t.vy, 2),
             "breathing_bpm": None if t.breathing_bpm is None else round(t.breathing_bpm, 1),
             "breathing_confidence": round(t.breathing_conf, 2),
+            "fall_state": t.fall_state,
             "strength": round(t.strength, 2), "features": t.features,
         } for t in sorted(self.tracks, key=lambda t: t.id)]
         zones = []
@@ -338,6 +468,8 @@ class RoomRuntime:
             "presence": self.presence, "count": self.count, "motion_level": round(self.motion_level, 2),
             "breathing_bpm": None if self.breathing_bpm is None else round(self.breathing_bpm, 1),
             "breathing_confidence": round(self.breathing_conf, 2),
+            "possible_fall": self.fall_active, "fall": self.fall_info if self.fall_active else None,
+            "fall_events": self.fall_events,
             "persons": persons,
             "posture_counts": {p: sum(1 for x in persons if x["posture"] == p) for p in POSTURES},
             "zones": zones,
@@ -669,6 +801,10 @@ class Engine:
         with self.lock:
             self.recording = {"label": label, "duration": duration_s, "until": None, "n": 0,
                               "room": self.cfg.room(room_id).id if room_id else None}
+
+    def reset_fall(self, room_id: str) -> None:
+        with self.lock:
+            self._runtime(room_id).reset_fall()
 
     def clear_training(self) -> None:
         self.posture.clear()
