@@ -352,12 +352,12 @@ function renderPlan(st) {
       if (showActivity) {
         const image = activityImage(base);
         if (image) g += heatLayer(image);
-        for (const z of roomSuggestions(r.id)) g += `<rect class="zone-suggestion" ${rectAttrs(z)} rx="6"/>`;
       }
       g += privacyAreas(r);
       g += `</g><path class="room-outline" d="${outline}"/>`;
       if (editable && selected && !roomEd.drawing && !roomEd.drawingRoom) g += planBoxes(r);
       g += planZones(r, editable);
+      if (showActivity) g += `<g clip-path="url(#${clip})">${activityZoneMarkup(r)}</g>`;
       if (showLinks) g += planLinks(r, nodes, linkScore);
       g += sharedWallLines(r);
       for (const n of nodes) {
@@ -559,6 +559,7 @@ plan.addEventListener("pointerdown", (e) => {
   excludedLinkTooltip.hidden = true;
   if (e.button !== 0 || ui.layoutBusy || ui.drag || roomEd.busy || roomEd.drag || (roomEd.active && roomEd.resetting && !ui.editing)) return;
   const roomEl = e.target.closest("[data-room]");
+  if (roomEl && startActivityZoneDrag(e, roomEl)) return;
   if (startBoxDrag(e, roomEl) || !roomEl) return;
   const rid = roomEl.dataset.room;
   if (ui.editing === rid && e.target.dataset.mac) {
