@@ -44,6 +44,8 @@ function configuration() {
   const host = $("host").value.trim();
   const bssid = $("bssid").value.trim();
   const port = $("port").valueAsNumber;
+  const otaUrl = $("ota-url").value.trim();
+  const otaToken = $("ota-token").value;
   if (ssid.length > 32) {
     throw new InstallerError("flash.invalidSsid");
   }
@@ -58,13 +60,26 @@ function configuration() {
   }
 
   // USB installer record shared with ws_settings_t in firmware/main/main.c.
-  const data = new Uint8Array(375);
+  const data = new Uint8Array(otaUrl || otaToken ? 636 : 375);
   data.set(encoder.encode("WSCF"));
   data.set(ssid, 4);
   data.set(password, 37);
   data.set(encoder.encode(host), 101);
   data.set(encoder.encode(bssid), 355);
   new DataView(data.buffer).setUint16(373, port, true);
+  if (data.length > 375) {
+    let url;
+    try { url = new URL(otaUrl); } catch { throw new InstallerError("flash.invalidOta"); }
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+        url.pathname !== "/" || url.search || url.hash || url.origin.length > 191 ||
+        !/^[A-Za-z0-9_-]{32,64}$/.test(otaToken)) {
+      throw new InstallerError("flash.invalidOta");
+    }
+    // Optional record shared with ota_config_t in firmware/main/ws_ota.c.
+    data.set(encoder.encode("WOTA"), 375);
+    data.set(encoder.encode(url.origin), 379);
+    data.set(encoder.encode(otaToken), 571);
+  }
   return data;
 }
 
@@ -77,7 +92,9 @@ function parseBundle(bundle, target, config) {
   }
 
   const invalid = () => new InstallerError("flash.invalidFlashData");
-  const images = ["bootloader", "partition-table", "app"].map((name) => {
+  const parts = ["bootloader", "partition-table", "app"];
+  if (bundle.images.otadata) parts.push("otadata");
+  const images = parts.map((name) => {
     const entry = bundle.images[name];
     if (typeof entry?.data !== "string" || !entry.data) throw invalid();
     try {
@@ -94,15 +111,24 @@ function parseBundle(bundle, target, config) {
   }
   const table = new DataView(partitionTable.data.buffer);
   let configAddress;
+  let otaData;
+  let minimumFlash = 0;
   for (let offset = 0; offset + 32 <= table.byteLength && table.getUint16(offset, true) === 0x50aa; offset += 32) {
+    const address = table.getUint32(offset + 4, true);
+    const size = table.getUint32(offset + 8, true);
+    minimumFlash = Math.max(minimumFlash, address + size);
     const label = new TextDecoder().decode(partitionTable.data.subarray(offset + 12, offset + 28)).split("\0")[0];
-    if (label === "ws_config" && table.getUint8(offset + 2) === 1 && table.getUint8(offset + 3) === 0x40 &&
-        table.getUint32(offset + 8, true) === sectorSize && table.getUint32(offset + 28, true) === 0) {
-      configAddress = table.getUint32(offset + 4, true);
-      break;
+    if (table.getUint8(offset + 2) === 1 && table.getUint32(offset + 28, true) === 0) {
+      const subtype = table.getUint8(offset + 3);
+      if (label === "ws_config" && subtype === 0x40 && size === sectorSize) configAddress = address;
+      if (subtype === 0) otaData = { address, size };
     }
   }
   if (!configAddress || configAddress !== bundle.settingsAddress) throw invalid();
+  const otaImage = images[3];
+  if (Boolean(otaData) !== Boolean(otaImage) ||
+      (otaImage && (otaImage.address !== otaData.address || otaImage.data.length !== otaData.size))) throw invalid();
+  if (!otaData && config.length > 375) throw new InstallerError("flash.noOtaBundle");
   images.push({ address: configAddress, data: config });
   const sorted = [...images].sort((a, b) => a.address - b.address);
   let end = 0;
@@ -110,7 +136,7 @@ function parseBundle(bundle, target, config) {
     if (!Number.isSafeInteger(address) || address < end || address % sectorSize !== 0) throw invalid();
     end = address + Math.ceil(data.length / sectorSize) * sectorSize;
   }
-  return images;
+  return { images, minimumFlash };
 }
 
 async function readBundle(target, file) {
@@ -164,7 +190,14 @@ async function install(event) {
       throw new InstallerError("flash.unsupportedChip", { chip });
     }
     showStatus("flash.loading", false, { chip });
-    const images = parseBundle(await readBundle(target, file), target, config);
+    const { images, minimumFlash } = parseBundle(await readBundle(target, file), target, config);
+    const flashSize = await loader.detectFlashSize();
+    const sizeMatch = /^(\d+)(KB|MB)(?:-c1)?$/.exec(flashSize ?? "");
+    if (!sizeMatch) throw new InstallerError("flash.unknownSize");
+    const bytes = Number(sizeMatch[1]) * (sizeMatch[2] === "MB" ? 1024 * 1024 : 1024);
+    if (bytes < minimumFlash) {
+      throw new InstallerError("flash.smallFlash", { size: Math.ceil(minimumFlash / (1024 * 1024)) });
+    }
 
     phase = "write";
     progress.value = 0;
@@ -172,7 +205,7 @@ async function install(event) {
     showStatus("flash.writing", false, { chip });
     await loader.writeFlash({
       fileArray: images,
-      flashSize: "detect",
+      flashSize,
       flashMode: "keep",
       flashFreq: "keep",
       eraseAll: false,
@@ -184,6 +217,7 @@ async function install(event) {
     });
     progress.value = 1;
     $("password").value = "";
+    $("ota-token").value = "";
     try {
       await loader.after();
       showStatus("flash.verified");
