@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WiFi Sensing</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" class="logo" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1.4"/></svg>
+    <span>WiFi Sensing</span>
+  </div>
+  <div class="house" id="house"></div>
+  <div class="conn" id="conn"><span class="dot"></span><span class="txt">verbinden…</span></div>
+</header>
+
+<nav class="floors" id="floors"></nav>
+
+<main class="layout">
+  <section class="plan-wrap">
+    <div class="plan-tools">
+      <label><input type="checkbox" id="opt-heat" checked> warmtekaart</label>
+      <label><input type="checkbox" id="opt-activity"> Activiteit</label>
+      <select id="activity-posture" aria-label="Houding op de activiteitskaart" hidden>
+        <option value="total">alles</option>
+        <option value="lopend">lopend</option>
+        <option value="staand">staand</option>
+        <option value="zittend">zittend</option>
+        <option value="liggend">liggend</option>
+      </select>
+      <label><input type="checkbox" id="opt-links"> links</label>
+      <label><input type="checkbox" id="opt-truth" checked> simulatie-waarheid</label>
+      <button type="button" id="edit-rooms" class="small ghost" aria-pressed="false" disabled>Indeling</button>
+      <button type="button" id="new-room" class="small ghost" aria-expanded="false" hidden>+ Ruimte</button>
+      <button type="button" id="new-zone" class="small ghost" aria-pressed="false" hidden>+ Zone</button>
+    </div>
+    <form id="create-room" class="room-form create-room" hidden>
+      <fieldset class="row">
+        <label>Naam <input type="text" name="name" required></label>
+        <label>Breedte (m) <input type="number" name="width" min="1" step="0.1" value="4" required></label>
+        <label>Diepte (m) <input type="number" name="depth" min="1" step="0.1" value="3" required></label>
+        <button type="submit">Ruimte maken</button>
+      </fieldset>
+    </form>
+    <p class="hint">WiFi detecteert geen muren. Teken zelf de ruimtes. De activiteitskaart laat zien waar mensen lopen, staan, zitten of liggen en stelt zones voor.</p>
+    <p id="room-edit-status" class="hint" role="status" hidden></p>
+    <p id="activity-status" class="hint error" role="status" hidden></p>
+    <svg id="plan" class="plan" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="privacy-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <rect class="privacy-hatch-ground" width="8" height="8"/>
+          <path class="privacy-hatch-line" d="M0 0V8"/>
+        </pattern>
+      </defs>
+      <g id="plan-rooms"></g>
+      <g id="plan-skeletons" aria-hidden="true"></g>
+    </svg>
+    <div id="excluded-link-tooltip" role="tooltip" hidden>uitgesloten: loopt door privégebied</div>
+    <div class="legend">
+      <span><i class="node low"></i>node laag</span>
+      <span><i class="node high"></i>node hoog</span>
+      <span class="legend-note">skelet = gesimuleerde weergave van de geschatte houding, geen gemeten gewrichten</span>
+    </div>
+  </section>
+
+  <aside class="side">
+    <section class="card" id="room-card"></section>
+    <section class="card" id="room-editor" hidden>
+      <div id="room-details-panel"></div>
+      <section class="privacy-settings" aria-labelledby="privacy-title">
+        <h3 id="privacy-title">Privacy</h3>
+        <p class="hint" id="privacy-hint">Muren die je deelt met de buren: daar wordt een strook uitgesloten. Zet geen nodes op een gedeelde muur.</p>
+        <div id="privacy-controls"></div>
+        <p id="privacy-status" class="hint" role="status" hidden></p>
+      </section>
+    </section>
+    <section class="card" id="activity-card" hidden>
+      <h3>Voorgestelde zones</h3>
+      <div id="activity-suggestions"></div>
+      <button type="button" id="activity-reset" class="link">activiteit wissen</button>
+    </section>
+
+    <section class="card">
+      <h3>Kalibratie</h3>
+      <p class="hint">Kalibreer met een <b>lege</b> ruimte. Daarna kunnen ook stilzittende personen gedetecteerd worden.</p>
+      <div class="row">
+        <button id="cal-room" disabled>Kalibreer deze ruimte</button>
+        <button id="cal-all" class="ghost">Alle ruimtes</button>
+      </div>
+      <div id="cal-status" class="status"></div>
+    </section>
+
+    <section class="card">
+      <h3>Houding trainen</h3>
+      <p class="hint">Ga met <b>één persoon</b> in deze ruimte in de gekozen houding staan/zitten/liggen en start de opname.</p>
+      <div class="row">
+        <select id="train-label">
+          <option value="staand">staand</option>
+          <option value="zittend">zittend</option>
+          <option value="liggend">liggend</option>
+          <option value="lopend">lopend</option>
+        </select>
+        <button id="train-rec" disabled>Opnemen (15 s)</button>
+      </div>
+      <div id="train-status" class="status"></div>
+      <button id="train-clear" class="link">trainingsdata wissen</button>
+    </section>
+
+    <section class="card">
+      <h3>Nodes <button id="edit-layout" class="small ghost" disabled>indeling bewerken</button></h3>
+      <div id="node-warnings" aria-live="polite"></div>
+      <div id="nodes"></div>
+      <div id="unknown"></div>
+    </section>
+
+    <details class="card">
+      <summary><h3>Links</h3></summary>
+      <div id="links"></div>
+    </details>
+  </aside>
+</main>
+
+<script src="/static/skeleton.js"></script>
+<script src="/static/room-editor.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+firmware/build*/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+config/config.yaml
+data/
+.pytest_cache/
+*.egg-info/
+build/

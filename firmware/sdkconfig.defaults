@@ -1,0 +1,13 @@
+# CSI moet expliciet aan in de WiFi driver
+CONFIG_ESP_WIFI_CSI_ENABLED=y
+
+# Geen power save: anders mis je frames en wordt de CSI-stroom onregelmatig
+CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE=n
+
+# Meer ruimte voor RX buffers bij hoge pakketrates
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
+
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
