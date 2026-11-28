@@ -47,6 +47,7 @@ button, select, input { font: inherit; color: inherit; }
 .logo { width: 22px; height: 22px; fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-linecap: round; }
 .logo circle { fill: var(--accent); stroke: none; }
 .house { display: flex; gap: 8px; flex: 1; flex-wrap: wrap; min-width: 0; }
+.language-select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
 .pill {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px;
   background: var(--bg); border: 1px solid var(--line); font-size: 13px; max-width: 100%; overflow-wrap: anywhere;

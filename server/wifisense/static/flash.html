@@ -3,61 +3,66 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Install ESP32 firmware · WiFi Sensing</title>
+  <title data-i18n="flash.pageTitle"></title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/flash.css">
+  <script defer src="/static/i18n.js"></script>
   <script defer src="/static/vendor-spark-md5.js"></script>
   <script type="module" src="/static/flash.js"></script>
 </head>
 <body>
   <header class="top">
-    <div class="brand"><span>WiFi Sensing</span></div>
-    <a href="/" data-text="dashboard">Dashboard</a>
+    <div class="brand"><span data-i18n="brand"></span></div>
+    <a href="/" data-i18n="flash.dashboard"></a>
+    <select id="language" class="language-select" data-i18n-aria-label="language" hidden>
+      <option value="en" lang="en" data-i18n="language.en"></option>
+      <option value="nl" lang="nl" data-i18n="language.nl"></option>
+    </select>
   </header>
   <main class="installer">
-    <h1 data-text="title">Install ESP32 firmware</h1>
-    <p data-text="intro">Connect an ESP32, ESP32-S3, ESP32-C3 or ESP32-C6 to this computer with a USB data cable.</p>
-    <p data-text="browser">Use desktop Chrome or Edge and open this page over HTTPS or on localhost.</p>
+    <h1 data-i18n="installFirmware"></h1>
+    <p data-i18n="flash.intro"></p>
+    <p data-i18n="flash.browser"></p>
 
     <form id="installer-form" class="card" method="post">
       <fieldset id="installer-settings" disabled>
-        <legend data-text="settings">Node settings</legend>
+        <legend data-i18n="flash.settings"></legend>
         <div class="installer-grid">
           <label>
-            <span data-text="ssid">Wi-Fi network name</span>
+            <span data-i18n="flash.ssid"></span>
             <input id="ssid" type="text" required autocomplete="off" maxlength="32">
           </label>
           <label>
-            <span data-text="password">Wi-Fi password</span>
+            <span data-i18n="flash.password"></span>
             <input id="password" type="password" autocomplete="new-password" maxlength="63">
           </label>
           <label>
-            <span data-text="server">WiFi Sensing server</span>
+            <span data-i18n="flash.server"></span>
             <input id="host" type="text" required autocomplete="off" value="255.255.255.255" maxlength="253"
                    aria-describedby="server-hint">
           </label>
           <label>
-            <span data-text="port">UDP port</span>
+            <span data-i18n="flash.port"></span>
             <input id="port" type="number" required min="1" max="65535" value="5566">
           </label>
         </div>
-        <p id="server-hint" data-text="serverHint">Enter the server’s IPv4 address or hostname. Use 255.255.255.255 for local broadcast.</p>
+        <p id="server-hint" data-i18n="flash.serverHint"></p>
         <details>
-          <summary data-text="advanced">Advanced options</summary>
+          <summary data-i18n="flash.advanced"></summary>
           <label>
-            <span data-text="bssid">Access point BSSID (optional)</span>
-            <input id="bssid" type="text" maxlength="17" placeholder="aa:bb:cc:dd:ee:ff" autocomplete="off">
+            <span data-i18n="flash.bssid"></span>
+            <input id="bssid" type="text" maxlength="17" data-i18n-placeholder="flash.bssidExample" autocomplete="off">
           </label>
           <label>
-            <span data-text="bundle">Local WiFi Sensing firmware bundle (optional)</span>
+            <span data-i18n="flash.bundle"></span>
             <input id="bundle" type="file" accept=".json,application/json">
           </label>
-          <p data-text="bundleHint">Without a file, the installer uses the firmware bundled with this server release.</p>
+          <p data-i18n="flash.bundleHint"></p>
         </details>
-        <p data-text="replace">Installing replaces the board’s current firmware and WiFi Sensing settings. The password is sent directly to the board over USB.</p>
-        <button type="submit" data-text="install">Select USB device and install</button>
+        <p data-i18n="flash.replace"></p>
+        <button type="submit" data-i18n="flash.install"></button>
       </fieldset>
-      <progress id="flash-progress" aria-label="Firmware write progress" max="1" hidden></progress>
+      <progress id="flash-progress" data-i18n-aria-label="flash.progress" max="1" hidden></progress>
       <p id="flash-status" role="status" aria-atomic="true"></p>
     </form>
     <noscript>Enable JavaScript to use the USB installer.</noscript>

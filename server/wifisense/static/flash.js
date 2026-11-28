@@ -11,41 +11,30 @@ const supportedChips = new Map([
 const maxBundleSize = 8 * 1024 * 1024;
 const sectorSize = 4096;
 
-let language = navigator.language;
-try {
-  language = localStorage.getItem("language") ?? language;
-} catch { /* Storage can be disabled. */ }
-const dutch = language.toLowerCase().split("-")[0] === "nl";
-const tr = (en, nl) => dutch ? nl : en;
+const { t, init } = globalThis.I18n;
+let currentStatus;
 
-if (dutch) {
-  const texts = {
-    dashboard: "Dashboard",
-    title: "ESP32-firmware installeren",
-    intro: "Sluit een ESP32, ESP32-S3, ESP32-C3 of ESP32-C6 aan met een USB-datakabel.",
-    browser: "Gebruik Chrome of Edge op een computer en open deze pagina via HTTPS of op localhost.",
-    settings: "Node-instellingen",
-    ssid: "Wifi-netwerknaam",
-    password: "Wifi-wachtwoord",
-    server: "WiFi Sensing-server",
-    port: "UDP-poort",
-    serverHint: "Voer het IPv4-adres of de hostnaam van de server in. Gebruik 255.255.255.255 voor een lokale broadcast.",
-    advanced: "Geavanceerde opties",
-    bssid: "BSSID van het toegangspunt (optioneel)",
-    bundle: "Lokaal WiFi Sensing-firmwarepakket (optioneel)",
-    bundleHint: "Zonder bestand gebruikt het installatieprogramma de firmware van deze serverrelease.",
-    replace: "De installatie vervangt de firmware en WiFi Sensing-instellingen op de ESP32. Het wachtwoord gaat rechtstreeks via USB naar de ESP32.",
-    install: "Selecteer USB-apparaat en installeer",
-  };
-  document.documentElement.lang = "nl";
-  document.title = "ESP32-firmware installeren · WiFi Sensing";
-  progress.setAttribute("aria-label", "Voortgang firmware schrijven");
-  document.querySelectorAll("[data-text]").forEach((el) => { el.textContent = texts[el.dataset.text]; });
+function translateStatus() {
+  if (currentStatus) status.textContent = t(currentStatus.key, currentStatus.values);
 }
 
-function showStatus(message, error = false) {
-  status.textContent = message;
+function showStatus(key, error = false, values) {
+  currentStatus = { key, values };
+  translateStatus();
   status.toggleAttribute("data-error", error);
+}
+
+class InstallerError extends Error {
+  constructor(key, values) {
+    super(t(key, values));
+    this.key = key;
+    this.values = values;
+  }
+}
+
+function showError(error, fallback) {
+  if (error instanceof InstallerError) showStatus(error.key, true, error.values);
+  else showStatus(fallback, true);
 }
 
 function configuration() {
@@ -56,17 +45,16 @@ function configuration() {
   const bssid = $("bssid").value.trim();
   const port = $("port").valueAsNumber;
   if (ssid.length > 32) {
-    throw new Error(tr("The Wi-Fi network name must fit in 32 UTF‑8 bytes.", "De wifi-netwerknaam mag maximaal 32 UTF‑8-bytes bevatten."));
+    throw new InstallerError("flash.invalidSsid");
   }
   if (password.length && (password.length < 8 || password.length > 63)) {
-    throw new Error(tr("Use a Wi-Fi password of 8–63 UTF‑8 bytes, or leave it empty for an open network.",
-      "Gebruik een wifi-wachtwoord van 8–63 UTF‑8-bytes of laat het leeg voor een open netwerk."));
+    throw new InstallerError("flash.invalidPassword");
   }
   if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9.])?$/i.test(host)) {
-    throw new Error(tr("Enter an IPv4 address or hostname without a URL or port.", "Voer een IPv4-adres of hostnaam in zonder URL of poort."));
+    throw new InstallerError("flash.invalidHost");
   }
   if (bssid && !/^(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(bssid)) {
-    throw new Error(tr("Use the BSSID format aa:bb:cc:dd:ee:ff.", "Gebruik de BSSID-notatie aa:bb:cc:dd:ee:ff."));
+    throw new InstallerError("flash.invalidBssid");
   }
 
   // USB installer record shared with ws_settings_t in firmware/main/main.c.
@@ -82,13 +70,13 @@ function configuration() {
 
 function parseBundle(bundle, target, config) {
   if (bundle?.version !== 1 || !supportedChips.has(bundle.target) || !bundle.images) {
-    throw new Error(tr("Choose a valid WiFi Sensing firmware bundle.", "Kies een geldig WiFi Sensing-firmwarepakket."));
+    throw new InstallerError("flash.invalidBundle");
   }
   if (bundle.target !== target) {
-    throw new Error(tr("The firmware bundle does not match the connected chip.", "Het firmwarepakket past niet bij de aangesloten chip."));
+    throw new InstallerError("flash.wrongTarget");
   }
 
-  const invalid = () => new Error(tr("The firmware bundle contains invalid flash data.", "Het firmwarepakket bevat ongeldige flashgegevens."));
+  const invalid = () => new InstallerError("flash.invalidFlashData");
   const images = ["bootloader", "partition-table", "app"].map((name) => {
     const entry = bundle.images[name];
     if (typeof entry?.data !== "string" || !entry.data) throw invalid();
@@ -129,21 +117,20 @@ async function readBundle(target, file) {
   let json;
   if (file) {
     if (file.size > maxBundleSize) {
-      throw new Error(tr("The firmware bundle is too large.", "Het firmwarepakket is te groot."));
+      throw new InstallerError("flash.bundleTooLarge");
     }
     json = await file.text();
   } else {
     const response = await fetch(`/static/firmware-${target}.json`).catch(() => null);
     if (!response?.ok) {
-      throw new Error(tr("This server could not provide firmware for the chip. Choose a local bundle under Advanced options.",
-        "Deze server kon geen firmware voor de chip leveren. Kies onder Geavanceerde opties een lokaal pakket."));
+      throw new InstallerError("flash.bundleUnavailable");
     }
     json = await response.text();
   }
   try {
     return JSON.parse(json);
   } catch {
-    throw new Error(tr("Choose a valid WiFi Sensing firmware bundle.", "Kies een geldig WiFi Sensing-firmwarepakket."));
+    throw new InstallerError("flash.invalidBundle");
   }
 }
 
@@ -154,7 +141,7 @@ async function install(event) {
   try {
     config = configuration();
   } catch (error) {
-    showStatus(error.message, true);
+    showError(error, "flash.settingsFailed");
     return;
   }
   const file = $("bundle").files[0];
@@ -163,27 +150,26 @@ async function install(event) {
   let loader;
   let phase = "port";
   try {
-    showStatus(tr("Select the USB serial port for your ESP32.", "Selecteer de USB-seriële poort van je ESP32."));
+    showStatus("flash.choosePort");
     const port = await navigator.serial.requestPort();
     transport = new Transport(port);
     phase = "connect";
-    showStatus(tr("Connecting to the ESP32…", "Verbinding maken met de ESP32…"));
+    showStatus("flash.connecting");
     loader = new ESPLoader({ transport, baudrate: 115200 });
     await loader.main();
     const chip = loader.chip.CHIP_NAME;
     const target = chip.toLowerCase().replaceAll("-", "");
     phase = "bundle";
     if (!supportedChips.has(target)) {
-      throw new Error(tr(`Chip ${chip} is unsupported.`, `Chip ${chip} wordt niet ondersteund.`));
+      throw new InstallerError("flash.unsupportedChip", { chip });
     }
-    showStatus(tr(`Loading firmware for ${chip}…`, `Firmware voor ${chip} laden…`));
+    showStatus("flash.loading", false, { chip });
     const images = parseBundle(await readBundle(target, file), target, config);
 
     phase = "write";
     progress.value = 0;
     progress.hidden = false;
-    showStatus(tr(`Writing and verifying firmware for ${chip}. Keep USB connected.`,
-      `Firmware voor ${chip} schrijven en controleren. Laat de USB-kabel aangesloten.`));
+    showStatus("flash.writing", false, { chip });
     await loader.writeFlash({
       fileArray: images,
       flashSize: "detect",
@@ -200,23 +186,20 @@ async function install(event) {
     $("password").value = "";
     try {
       await loader.after();
-      showStatus(tr("Firmware verified. Check the dashboard for the node once it joins Wi-Fi.",
-        "Firmware gecontroleerd. Kijk op het dashboard zodra de node met wifi is verbonden."));
+      showStatus("flash.verified");
     } catch {
-      showStatus(tr("Firmware verified. Reset or power-cycle the ESP32 to start it.",
-        "Firmware gecontroleerd. Reset de ESP32 of onderbreek kort de voeding om hem te starten."));
+      showStatus("flash.reset");
     }
   } catch (error) {
     if (phase === "port" && error.name === "NotFoundError") {
-      showStatus(tr("No USB serial port selected.", "Geen USB-seriële poort geselecteerd."));
+      showStatus("flash.noPort");
     } else if (phase === "bundle") {
-      showStatus(error.message, true);
+      showError(error, "flash.bundleReadFailed");
       await loader.after().catch(() => { /* Some boards require a manual reset. */ });
     } else if (phase === "write") {
-      showStatus(tr("Flashing failed. Reconnect the USB cable and retry.", "Flashen mislukt. Sluit de USB-kabel opnieuw aan en probeer het opnieuw."), true);
+      showStatus("flash.writeFailed", true);
     } else {
-      showStatus(tr("Could not connect. Close other serial apps. If needed, hold BOOT, tap EN/RESET, release BOOT and retry.",
-        "Kan geen verbinding maken. Sluit andere seriële apps. Houd zo nodig BOOT ingedrukt, druk kort op EN/RESET, laat BOOT los en probeer opnieuw."), true);
+      showStatus("flash.connectFailed", true);
     }
     progress.hidden = true;
   } finally {
@@ -226,11 +209,12 @@ async function install(event) {
   }
 }
 
+init(translateStatus);
+
 if (!window.isSecureContext) {
-  showStatus(tr("USB flashing requires HTTPS or localhost. Open the dashboard on one of those addresses.",
-    "Voor flashen via USB is HTTPS of localhost vereist. Open het dashboard op een van die adressen."), true);
+  showStatus("flash.insecure", true);
 } else if (!navigator.serial) {
-  showStatus(tr("Web Serial is unavailable. Use desktop Chrome or Edge.", "Web Serial is niet beschikbaar. Gebruik Chrome of Edge op een computer."), true);
+  showStatus("flash.noSerial", true);
 } else {
   form.addEventListener("submit", install);
   settings.disabled = false;

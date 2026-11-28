@@ -13,10 +13,7 @@ const BONES = [
   ["rightHip", "rightKnee"], ["rightKnee", "rightAnkle"],
 ];
 
-const LEGACY_POSES = { walking: "lopend", standing: "staand", sitting: "zittend", lying: "liggend" };
-const POSES = Object.keys(LEGACY_POSES);
-const legacyPosture = (key) => Object.hasOwn(LEGACY_POSES, key) ? LEGACY_POSES[key] : key;
-const canonicalPosture = (key) => POSES.find((pose) => LEGACY_POSES[pose] === key) ?? key;
+const POSES = ["walking", "standing", "sitting", "lying"];
 const TAU = 2 * Math.PI;
 const TRANSITION_SECONDS = 0.6;
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
@@ -62,8 +59,7 @@ function bodyPose(posture, phase, idle, speed) {
 }
 
 function poseWeights(posture) {
-  const key = canonicalPosture(posture);
-  const current = POSES.includes(key) ? key : "standing";
+  const current = POSES.includes(posture) ? posture : "standing";
   return POSES.map((pose) => Number(pose === current));
 }
 
@@ -85,11 +81,12 @@ function skeletonPart(parent, tag, className, attrs = {}) {
 }
 
 class PlanSkeletons {
-  constructor(layer, scale, personColor, postureLabel) {
+  constructor(layer, scale, personColor, postureLabel, personLabel) {
     this.layer = layer;
     this.scale = scale;
     this.personColor = personColor;
     this.postureLabel = postureLabel;
+    this.personLabel = personLabel;
     this.tracks = new Map();
     this.origins = new Map();
     this.nextId = 0;
@@ -127,7 +124,7 @@ class PlanSkeletons {
           track.toWeights = poseWeights(person.posture);
           track.blend = 0;
         }
-        const title = person.label;
+        const title = this.personLabel(person);
         const detail = `${this.postureLabel(person.posture)} · ${Math.round(person.confidence * 100)}%`;
         if (track.title.textContent !== title) track.title.textContent = title;
         if (track.detail.textContent !== detail) track.detail.textContent = detail;

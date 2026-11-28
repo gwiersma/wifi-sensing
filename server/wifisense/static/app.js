@@ -1,17 +1,17 @@
 "use strict";
 
-const S = 100;          // svg-eenheden per meter
-const GAP = 0.6;        // meter tussen automatisch geplaatste ruimtes
+const S = 100;          // SVG units per metre
+const GAP = 0.6;        // metres between automatically placed rooms
 const PAD = 0.5;
-const HEADROOM = 1.8;  // meter boven de bovenste ruimte voor de staande skeletten
+const HEADROOM = 1.8;  // metres above the top room for standing skeletons
 const PERSON_COLORS = ["#e0702b", "#2b7de0", "#2f9e6a", "#c2453a", "#9a5bd1", "#c9821a", "#1d9aa8", "#d14f8f"];
 
 const ui = {
   liveState: null,
   state: null,
-  floor: null,          // id van geselecteerde verdieping of "__all"
-  room: null,           // id van geselecteerde ruimte
-  editing: null,        // room id in bewerkmodus
+  floor: null,          // selected floor ID or "__all"
+  room: null,           // selected room ID
+  editing: null,        // room ID being edited
   editNodes: [],
   layoutBusy: false,
   drag: null,
@@ -22,35 +22,42 @@ const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (v, d = 1) => (v == null ? "–" : Number(v).toFixed(d));
 const color = (id) => PERSON_COLORS[((Number(id) - 1) % PERSON_COLORS.length + PERSON_COLORS.length) % PERSON_COLORS.length] ?? PERSON_COLORS[0];
-const postureLabel = (p) => {
-  const key = canonicalPosture(p);
-  return tr(key, legacyPosture(key));
-};
+const { t } = I18n;
+const th = (key, values) => esc(t(key, values));
+const postureLabel = (posture) => t(POSES.includes(posture) ? `posture.${posture}` : "posture.unknown");
+const personLabel = (person) => t("personLabel", { id: person.id });
+const personCount = (count) => th(count === 1 ? "personCount.one" : "personCount.other", { count });
 const pref = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
-const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* geen opslag */ } };
-const language = pref("language", navigator.language).toLowerCase().split("-")[0];
-const tr = (en, nl) => language === "nl" ? nl : en;
-$("#flash-link").textContent = tr("Install ESP32 firmware", "ESP32-firmware installeren");
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* Storage can be disabled. */ } };
 const plan = $("#plan");
 const excludedLinkTooltip = $("#excluded-link-tooltip");
-const skeletons = new PlanSkeletons($("#plan-skeletons"), S, color, postureLabel);
+const skeletons = new PlanSkeletons($("#plan-skeletons"), S, color, postureLabel, personLabel);
 const lastMarkup = new WeakMap();
 
 function renderMarkup(el, html) {
   if (lastMarkup.get(el) === html) return;
   el.innerHTML = html;
+  I18n.translate(el);
   lastMarkup.set(el, html);
 }
 
 // ------------------------------------------------------------------ websocket
 function connect() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
-  ws.onopen = () => { $("#conn").classList.add("ok"); $("#conn .txt").textContent = "live"; };
+  ws.onopen = () => setConnection("live");
   ws.onclose = () => {
-    $("#conn").classList.remove("ok"); $("#conn .txt").textContent = "verbinding verbroken";
+    setConnection("disconnected");
     setTimeout(connect, 2000);
   };
   ws.onmessage = (ev) => { ui.liveState = JSON.parse(ev.data); render(); };
+}
+
+function setConnection(key) {
+  const conn = $("#conn");
+  conn.classList.toggle("ok", key === "live");
+  const label = conn.querySelector(".txt");
+  label.dataset.i18n = key;
+  label.textContent = t(key);
 }
 
 async function api(method, url, body) {
@@ -109,8 +116,8 @@ function render() {
 
 function renderHouse(st) {
   const pc = st.posture_counts;
-  const parts = [`<span class="pill ${st.presence ? "on" : ""}">${st.presence ? "Iemand thuis" : "Niemand thuis"}</span>`,
-    `<span class="pill">${esc(st.count)} ${st.count === 1 ? "persoon" : "personen"}</span>`];
+  const parts = [`<span class="pill ${st.presence ? "on" : ""}">${th(st.presence ? "someoneHome" : "nobodyHome")}</span>`,
+    `<span class="pill">${personCount(st.count)}</span>`];
   for (const p of Object.keys(pc)) {
     if (pc[p]) parts.push(`<span class="pill">${esc(pc[p])}× ${esc(postureLabel(p))}</span>`);
   }
@@ -123,9 +130,9 @@ function renderFloors(st) {
       ${id !== ui.floor && (ui.editing || ui.layoutBusy || roomEd.busy || roomEd.drag || (roomEd.active && id === "__all")) ? "disabled" : ""}>${esc(name)}
       <span class="badge">${presence ? "● " : ""}${esc(count)}</span></button>`;
   let html = st.floors.map((f) => btn(f.id, f.name, f.count, f.presence)).join("");
-  if (st.floors.length > 1) html += btn("__all", "Alle verdiepingen", st.count, st.presence);
+  if (st.floors.length > 1) html += btn("__all", t("allFloors"), st.count, st.presence);
   html += `<button type="button" id="new-floor" aria-expanded="${floorEd.creating}"
-    aria-controls="floor-form" ${floorControlsLocked() ? "disabled" : ""}>${tr("+ Floor", "+ Verdieping")}</button>`;
+    aria-controls="floor-form" ${floorControlsLocked() ? "disabled" : ""}>${th("addFloor")}</button>`;
   renderMarkup($("#floors"), html);
 }
 
@@ -142,7 +149,7 @@ function placeRooms(rooms) {
 function layoutAll() {
   const st = ui.state;
   if (ui.floor !== "__all") return { blocks: [{ floor: null, rooms: placeRooms(visibleRooms()), oy: 0 }] };
-  // alle verdiepingen onder elkaar, hoogste verdieping bovenaan
+  // Stack floors vertically, highest floor first.
   const blocks = [];
   let oy = 0;
   for (const f of [...st.floors].sort((a, b) => b.level - a.level)) {
@@ -190,7 +197,7 @@ function privacyAreas(room) {
     return `<g class="privacy-area">
       <rect ${rectAttrs({ x, y, width, depth })}/>
       <text x="${clamp(x + width / 2, 0.2, room.width - 0.2) * S}"
-        y="${clamp(y + depth / 2, 0.09, room.depth - 0.09) * S}">privé</text>
+        y="${clamp(y + depth / 2, 0.09, room.depth - 0.09) * S}">${th("privateArea")}</text>
     </g>`;
   }).join("");
 }
@@ -361,13 +368,13 @@ function renderPlan(st) {
       if (showTruth && r.simulation) {
         for (const t of r.simulation) {
           g += `<circle class="truth" cx="${t.x * S}" cy="${t.y * S}" r="24"/>
-                <text class="truth-label" x="${t.x * S + 26}" y="${t.y * S + 4}">sim: ${esc(postureLabel(t.posture))}</text>`;
+                <text class="truth-label" x="${t.x * S + 26}" y="${t.y * S + 4}">${th("simulationPosture", { posture: postureLabel(t.posture) })}</text>`;
         }
       }
       const labelBox = boxes.reduce((a, b) => b.y < a.y || (a.y === b.y && b.x < a.x) ? b : a);
       const labelX = labelBox.x * S + 14, labelY = labelBox.y * S;
       g += `<text class="room-name" x="${labelX}" y="${labelY + 28}">${esc(r.name)}</text>
-            <text class="room-sub" x="${labelX}" y="${labelY + 48}">${r.presence ? `${esc(r.count)} ${r.count === 1 ? "persoon" : "personen"}` : "leeg"}</text>`;
+            <text class="room-sub" x="${labelX}" y="${labelY + 48}">${r.presence ? personCount(r.count) : th("empty")}</text>`;
       if (editable && selected && !roomEd.drawing && !roomEd.drawingRoom) {
         const index = roomEd.box?.room === r.id ? roomEd.box.index : null;
         const box = boxes[index];
@@ -403,50 +410,52 @@ function selectedRoom() { return ui.state?.rooms.find((r) => r.id === ui.room); 
 function renderRoomCard() {
   const r = selectedRoom();
   const el = $("#room-card");
-  if (!r) { renderMarkup(el, `<p class="empty">Geen ruimte geselecteerd</p>`); return; }
+  if (!r) { renderMarkup(el, `<p class="empty">${th("noRoomSelected")}</p>`); return; }
   const persons = r.persons.length ? r.persons.map((p) => `
     <div class="p-row" style="color:${color(p.id)}">
       <svg viewBox="-100 -180 200 235" aria-hidden="true"><use href="#${skeletons.symbolId(r.id, p.id)}"/></svg>
-      <div><b>${esc(p.label)}</b> – ${esc(postureLabel(p.posture))}
-        <div class="meta">(${fmt(p.x)}, ${fmt(p.y)}) m · ${fmt(p.speed)} m/s · ${esc(p.method)}</div></div>
-      <div class="conf" title="zekerheid ${Math.round(p.confidence * 100)}%"><i style="width:${clamp(p.confidence * 100, 0, 100)}%"></i></div>
-    </div>`).join("") : `<p class="empty">${r.presence ? "Aanwezigheid gedetecteerd, positie onzeker" : "Niemand gedetecteerd"}</p>`;
+      <div><b>${esc(personLabel(p))}</b> – ${esc(postureLabel(p.posture))}
+        <div class="meta">(${fmt(p.x)}, ${fmt(p.y)}) m · ${fmt(p.speed)} m/s · ${esc(I18n.postureMethod(p.method))}</div></div>
+      <div class="conf" title="${th("confidence", { percent: Math.round(p.confidence * 100) })}"><i style="width:${clamp(p.confidence * 100, 0, 100)}%"></i></div>
+    </div>`).join("") : `<p class="empty">${th(r.presence ? "positionUncertain" : "nobodyDetected")}</p>`;
   renderMarkup(el, `
-    <div class="room-head"><h2>${esc(r.name)}</h2><span class="pill ${r.presence ? "on" : ""}">${r.presence ? "bezet" : "leeg"}</span></div>
-    <div class="meta empty">${esc(r.floor)} · ${fmt(r.width)} × ${fmt(r.depth)} m · ${r.nodes.length} nodes · ${r.links.length} actieve links</div>
-    ${(r.warnings ?? []).map((warning) => `<p class="node-warning">${esc(warning)}</p>`).join("")}
+    <div class="room-head"><h2>${esc(r.name)}</h2><span class="pill ${r.presence ? "on" : ""}">${th(r.presence ? "occupied" : "empty")}</span></div>
+    <div class="meta empty">${th("roomStats", {
+      floor: r.floor, width: fmt(r.width), depth: fmt(r.depth), nodes: r.nodes.length, links: r.links.length,
+    })}</div>
+    ${(r.warnings ?? []).map((warning) => `<p class="node-warning">${esc(I18n.roomWarning(warning))}</p>`).join("")}
     <div class="stats">
-      <div class="stat"><b>${esc(r.count)}</b><span>personen</span></div>
-      <div class="stat"><b>${fmt(r.motion_level)}</b><span>beweging</span></div>
-      <div class="stat"><b>${r.zones.filter((z) => z.occupied).length}/${r.zones.length}</b><span>zones bezet</span></div>
+      <div class="stat"><b>${esc(r.count)}</b><span>${th("people")}</span></div>
+      <div class="stat"><b>${fmt(r.motion_level)}</b><span>${th("motion")}</span></div>
+      <div class="stat"><b>${r.zones.filter((z) => z.occupied).length}/${r.zones.length}</b><span>${th("zonesOccupied")}</span></div>
     </div>
     <div class="persons">${persons}</div>`);
 }
 
 function renderStatus(st) {
-  const c = st.calibration, t = st.training;
+  const c = st.calibration, training = st.training;
   const cs = $("#cal-status");
   cs.className = "status" + (c.active ? " active" : "");
   cs.textContent = c.active
-    ? `Kalibreren${c.room ? "" : " (alle ruimtes)"}… nog ${Math.ceil(c.remaining)} s – blijf uit de ruimte`
-    : `${c.calibrated_links}/${c.total_links} links gekalibreerd`;
+    ? t(c.room ? "calibratingRoom" : "calibratingAll", { seconds: Math.ceil(c.remaining) })
+    : t("calibratedLinks", { calibrated: c.calibrated_links, total: c.total_links });
   const ts = $("#train-status");
-  ts.className = "status" + (t.recording ? " active" : "");
-  const counts = Object.entries(t.counts).map(([k, v]) => `${postureLabel(k)}: ${v}`).join(", ") || "nog geen voorbeelden";
-  ts.textContent = t.recording ? `Opname '${postureLabel(t.recording)}'… nog ${Math.ceil(t.remaining)} s`
-    : `${t.trained ? "Model getraind" : "Heuristiek actief"} – ${counts}`;
+  ts.className = "status" + (training.recording ? " active" : "");
+  const counts = Object.entries(training.counts).map(([k, v]) => `${postureLabel(k)}: ${v}`).join(", ") || t("noSamples");
+  ts.textContent = training.recording ? t("recordingPosture", { posture: postureLabel(training.recording), seconds: Math.ceil(training.remaining) })
+    : `${t(training.trained ? "modelTrained" : "heuristicsActive")} – ${counts}`;
   $("#cal-all").disabled = c.active;
   $("#cal-room").disabled = c.active || !selectedRoom();
-  $("#train-rec").disabled = !!t.recording || !selectedRoom();
+  $("#train-rec").disabled = !!training.recording || !selectedRoom();
 }
 
 function nodeEditorRow(n, i) {
   return `<div class="n-edit" data-i="${i}">
-    <input type="text" data-k="id" value="${esc(n.id)}" title="${esc(n.mac)}" aria-label="Naam">
+    <input type="text" data-k="id" value="${esc(n.id)}" title="${esc(n.mac)}" data-i18n-aria-label="name">
     <input type="number" step="any" data-k="x" value="${Number(n.x)}" aria-label="x" required>
     <input type="number" step="any" data-k="y" value="${Number(n.y)}" aria-label="y" required>
     <input type="number" step="any" data-k="z" value="${Number(n.z)}" aria-label="z" required>
-    <button class="small ghost" data-del="${i}" aria-label="Verwijder ${esc(n.id)}">×</button>
+    <button class="small ghost" data-del="${i}" aria-label="${th("removeNode", { name: n.id })}">×</button>
   </div>`;
 }
 
@@ -457,16 +466,17 @@ function renderNodes(st) {
   const online = st.online || {};
   if (ui.editing === r.id) {
     lastMarkup.delete(el);
-    el.innerHTML = `<fieldset id="layout-fields"><p class="hint">Sleep nodes op de plattegrond of pas de waarden aan (meter). Hoogte z: laag ≈ 0.5, hoog ≈ 1.7.</p>
-      <div class="n-edit mono"><span>naam</span><span>x</span><span>y</span><span>z</span><span></span></div>
+    el.innerHTML = `<fieldset id="layout-fields"><p class="hint" data-i18n="nodeLayoutHint"></p>
+      <div class="n-edit mono"><span data-i18n="name"></span><span>x</span><span>y</span><span>z</span><span></span></div>
       <div id="layout-rows">${ui.editNodes.map(nodeEditorRow).join("")}</div>
-      <div class="row" style="margin-top:8px"><button id="layout-save">Opslaan</button><button id="layout-cancel" class="ghost">Annuleren</button></div></fieldset>`;
+      <div class="row" style="margin-top:8px"><button id="layout-save" data-i18n="save"></button><button id="layout-cancel" class="ghost" data-i18n="cancel"></button></div></fieldset>`;
+    I18n.translate(el);
   } else {
     renderMarkup(el, r.nodes.length ? r.nodes.map((n) => `
       <div class="n-row"><i class="node ${nodeClass(n.z)}" style="width:10px;height:10px;border-radius:50%;display:block"></i>
         <div>${esc(n.id)} <code>${esc(n.mac)}</code></div>
-        <span style="color:${online[n.mac] ? "var(--ok)" : "var(--bad)"}">${online[n.mac] ? "online" : "offline"}</span></div>`).join("")
-      : `<p class="empty">Nog geen nodes in deze ruimte.</p>`);
+        <span style="color:${online[n.mac] ? "var(--ok)" : "var(--bad)"}">${th(online[n.mac] ? "online" : "offline")}</span></div>`).join("")
+      : `<p class="empty">${th("noNodes")}</p>`);
   }
 }
 
@@ -488,15 +498,15 @@ function renderNodeWarnings() {
     return walls.some((wall) => distances[wall] <= margin);
   });
   renderMarkup(el, warnings.map((n) =>
-    `<p class="node-warning">Node ${esc(n.id)} staat op/naast een gedeelde muur – verplaats hem naar een binnenmuur.</p>`).join(""));
+    `<p class="node-warning">${th("nodePrivacyWarning", { name: n.id })}</p>`).join(""));
 }
 
 function renderUnknown(st) {
   const r = selectedRoom();
   const unknown = st.unknown_nodes.filter((m) => !(ui.editing && ui.editNodes.some((n) => n.mac === m)));
-  renderMarkup($("#unknown"), r && unknown.length ? `<p class="hint" style="margin-top:10px">Onbekende nodes (nog niet geplaatst):</p>` +
+  renderMarkup($("#unknown"), r && unknown.length ? `<p class="hint" style="margin-top:10px">${th("unknownNodes")}</p>` +
     unknown.map((m) => `<div class="n-row"><i></i><code>${esc(m)}</code>
-      <button class="small ghost" data-add="${esc(m)}" ${ui.layoutBusy || roomEd.busy || roomEd.drag ? "disabled" : ""}>plaats in ${esc(r.name)}</button></div>`).join("") : "");
+      <button class="small ghost" data-add="${esc(m)}" ${ui.layoutBusy || roomEd.busy || roomEd.drag ? "disabled" : ""}>${th("placeNode", { room: r.name })}</button></div>`).join("") : "");
 }
 
 function updateLayoutControls() {
@@ -509,9 +519,9 @@ function renderLinks(st) {
   if (!st || !$("#links").closest("details").open) return;
   const rows = [...st.links].sort((a, b) => (b.score ?? -1) - (a.score ?? -1)).map((l) => `
     <tr><td>${esc(l.tx_name)} → ${esc(l.rx_name)}</td><td>${esc(l.rooms.join(", ") || "–")}</td>
-      <td>${fmt(l.rate, 0)} Hz</td><td>${l.calibrated ? "✓" : l.baseline ? "auto" : "…"}</td>
+      <td>${fmt(l.rate, 0)} Hz</td><td>${l.calibrated ? "✓" : l.baseline ? th("auto") : "…"}</td>
       <td><span class="bar" style="width:${clamp((l.score ?? 0) * 8, 0, 60)}px"></span> ${fmt(l.score)}</td></tr>`).join("");
-  renderMarkup($("#links"), `<table><tr><th>link</th><th>ruimte</th><th>rate</th><th>basis</th><th>score</th></tr>${rows}</table>`);
+  renderMarkup($("#links"), `<table><tr><th>${th("link")}</th><th>${th("room")}</th><th>${th("rate")}</th><th>${th("baseline")}</th><th>${th("score")}</th></tr>${rows}</table>`);
 }
 
 // ------------------------------------------------------------------- events
@@ -611,12 +621,11 @@ for (const id of ["#opt-heat", "#opt-links", "#opt-truth"]) {
 $("#cal-room").addEventListener("click", () => api("POST", "/api/calibrate", { duration: 30, room: ui.room }).catch(alertErr));
 $("#cal-all").addEventListener("click", () => api("POST", "/api/calibrate", { duration: 30 }).catch(alertErr));
 $("#train-rec").addEventListener("click", () => {
-  const key = $("#train-label").value;
-  const label = Object.hasOwn(ui.state.posture_counts, key) ? key : legacyPosture(key);
+  const label = $("#train-label").value;
   api("POST", "/api/training/record", { label, duration: 15, room: ui.room }).catch(alertErr);
 });
 $("#train-clear").addEventListener("click", () => {
-  if (confirm("Alle houding-trainingsdata wissen?")) api("POST", "/api/training/clear").catch(alertErr);
+  if (confirm(t("confirmClearTraining"))) api("POST", "/api/training/clear").catch(alertErr);
 });
 
 function setLayoutBusy(busy) {
@@ -701,7 +710,9 @@ $(".side").addEventListener("click", async (e) => {
     finishDrag();
     const node = { id: `node-${mac.slice(-5).replace(":", "")}`, mac, x: r.width / 2, y: r.depth / 2, z: 1.0 };
     const i = ui.editNodes.push(node) - 1;
-    $("#layout-rows").insertAdjacentHTML("beforeend", nodeEditorRow(node, i));
+    const rows = $("#layout-rows");
+    rows.insertAdjacentHTML("beforeend", nodeEditorRow(node, i));
+    I18n.translate(rows.lastElementChild);
     renderUnknown(ui.state);
     renderNodeWarnings();
     renderPlan(ui.state);
@@ -712,16 +723,22 @@ $(".side").addEventListener("input", (e) => {
   const n = ui.editNodes[+row.dataset.i], { k } = e.target.dataset;
   if (k !== "id" && !Number.isFinite(e.target.valueAsNumber)) return;
   n[k] = k === "id" ? e.target.value : e.target.valueAsNumber;
-  if (k === "id") row.querySelector("[data-del]").setAttribute("aria-label", `Verwijder ${n.id}`);
+  if (k === "id") row.querySelector("[data-del]").setAttribute("aria-label", t("removeNode", { name: n.id }));
   renderNodeWarnings();
   renderPlan(ui.state);
 });
 $("#links").closest("details").addEventListener("toggle", () => renderLinks(ui.state));
 
-function alertErr(err) { alert(`Mislukt: ${err.message}`); }
+function alertErr(err) { alert(t("requestFailed", { detail: err.message })); }
 
-for (const option of document.querySelectorAll("#activity-posture option, #train-label option")) {
-  if (option.value !== "total") option.textContent = postureLabel(option.value);
-}
+I18n.init(() => {
+  translateEditStatuses();
+  if (ui.editing) {
+    for (const button of document.querySelectorAll("#layout-rows [data-del]")) {
+      button.setAttribute("aria-label", t("removeNode", { name: ui.editNodes[button.dataset.del].id }));
+    }
+  }
+  render();
+});
 initRoomEditor();
 connect();
