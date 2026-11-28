@@ -216,6 +216,24 @@ WiFi goes through walls, so the system is built to stay inside your home.
 
 ## Testing
 
+### Record and replay CSI
+
+Run a standalone capture with the server's configuration and data directory to
+use its saved layout. Stop the running server first if both use the same UDP
+port. Replay uses the recorded layout and its own temporary data directory.
+
+```bash
+wifisense -c config/config.yaml record --out session.csi.gz --duration 600
+wifisense replay session.csi.gz --speed 10
+```
+
+`--speed 0` runs without waiting between samples. Simulated sessions include
+ground truth so replay can report presence, count, location and posture
+accuracy. Recordings include only configured links within a room and apply its
+privacy exclusions. They still contain the layout, node addresses, and
+measurements that can reveal activity. Get consent before recording and sharing
+sessions involving other people.
+
 | What | How |
 |---|---|
 | Unit/integration tests | `cd server && python -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/pytest` |
