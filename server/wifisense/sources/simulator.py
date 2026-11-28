@@ -1,8 +1,8 @@
-"""Simulator: genereert realistische CSI-pakketten voor een kamer met mensen.
+"""Simulate realistic CSI packets for a room with people.
 
-Handig om de container, Home Assistant-koppeling en webinterface te testen
-zonder hardware. De pakketten gaan door exact dezelfde parser als echte
-ESP32-pakketten.
+Use the simulator to test the container, Home Assistant integration, and web
+interface without hardware. Simulated and real ESP32 packets use the same
+parser.
 """
 from __future__ import annotations
 
@@ -23,12 +23,12 @@ log = logging.getLogger(__name__)
 N_SUB = 64
 NULL_SUB = {0, 1, 2, 3, 4, 5, 32, 59, 60, 61, 62, 63}
 
-# verticaal bereik van het lichaam per houding (meter) en bewegingsactiviteit
+# Vertical body extent in meters and motion activity for each posture
 BODY = {"walking": (0.0, 1.8, 1.0), "standing": (0.0, 1.8, 0.25),
         "sitting": (0.0, 1.25, 0.15), "lying": (0.3, 0.75, 0.06)}
 
 NODE_LAYOUT = [
-    # lage nodes (stopcontacthoogte) en hoge nodes (plank/kast) om en om
+    # Alternate low nodes at outlet height and high nodes at shelf or cabinet height.
     ("laag-1", 0.0, 0.0, 0.5),
     ("hoog-1", 1.0, 0.0, 1.7),
     ("laag-2", 1.0, 0.5, 0.5),
@@ -39,7 +39,7 @@ NODE_LAYOUT = [
 
 SIM_MAC_PREFIX = "02:51"
 
-# demo-huis als er geen ruimtes met nodes geconfigureerd zijn
+# Demo house for configurations without rooms with nodes
 DEMO_ROOMS = [
     {"name": "Living room", "floor": "Ground floor", "width": 6.0, "depth": 4.5, "plan_x": 0, "plan_y": 0,
      "zones": [{"name": "Couch", "x": 0.3, "y": 2.8, "width": 2.5, "depth": 1.4}]},
@@ -56,8 +56,8 @@ def default_nodes(width: float, depth: float, room_index: int = 0, prefix: str =
 
 
 def prepare_config(cfg: Config) -> None:
-    """Vul een demo-huis en/of simulatienodes aan waar de config die mist."""
-    if not cfg.rooms_configured:   # geen ruimtes geconfigureerd -> demo-huis
+    """Fill in a demo house or simulated nodes where the configuration needs them."""
+    if not cfg.rooms_configured:   # Use the demo house when no rooms are configured.
         demo = Config.model_validate({"rooms": DEMO_ROOMS})
         cfg.rooms, cfg.floors = demo.rooms, demo.floors
     for i, r in enumerate(cfg.rooms):
@@ -81,7 +81,7 @@ class SimPerson:
         r = self.rng
         if not self.present:
             if now > self.until:
-                self.present, self.x, self.y = True, 0.3, d / 2  # komt binnen door de deur
+                self.present, self.x, self.y = True, 0.3, d / 2  # Enter through the door.
                 self._new_target(now, w, d)
             return
         if self.posture == "walking" and self.target:
@@ -89,7 +89,7 @@ class SimPerson:
             dx, dy = tx - self.x, ty - self.y
             dist = np.hypot(dx, dy)
             if dist < 0.1:
-                if r.random() < 0.12:     # verlaat de kamer
+                if r.random() < 0.12:     # Leave the room.
                     self.present, self.until = False, now + r.uniform(10, 30)
                     return
                 self.posture = r.choice(["standing", "sitting", "sitting", "lying"])
@@ -109,8 +109,8 @@ class SimPerson:
 
 
 class Simulator:
-    """Simuleert alle ruimtes; personen blijven in hun eigen ruimte maar gaan
-    af en toe weg en komen terug."""
+    """Simulate all rooms. People stay in their assigned rooms, occasionally
+    leaving and returning."""
 
     def __init__(self, cfg: Config, sink: Callable[[Sample], None],
                  truth: Callable[[str, list[dict]], None], seed: int = 1, start: float | None = None):
@@ -123,7 +123,7 @@ class Simulator:
         for i in range(cfg.sources.simulator.persons):
             room = cfg.rooms[i % len(cfg.rooms)]
             p = SimPerson(i + 1, self.rng.uniform(1, room.width - 1), self.rng.uniform(1, room.depth - 1), self.rng)
-            # eerst ~30s een lege ruimte, zodat de automatische baseline klopt
+            # Keep the room empty for the first ~30 s to establish the automatic baseline.
             p.present, p.until = False, start + 35 + 8 * len(self.persons[room.id])
             self.persons[room.id].append(p)
         self._profiles: dict[tuple[str, str], tuple[np.ndarray, float]] = {}
@@ -141,7 +141,7 @@ class Simulator:
 
     @staticmethod
     def _block(a: Node, b: Node, p: SimPerson) -> float:
-        """Hoeveel blokkeert persoon p de link a-b (0..1)."""
+        """Return how much person p blocks link a-b (0–1)."""
         ax, ay, bx, by = a.x, a.y, b.x, b.y
         dist = max(np.hypot(bx - ax, by - ay), 0.1)
         excess = np.hypot(p.x - ax, p.y - ay) + np.hypot(p.x - bx, p.y - by) - dist
@@ -161,7 +161,7 @@ class Simulator:
             if not p.present:
                 continue
             bl = self._block(a, b, p)
-            # ook buiten de directe lijn een klein multipath-effect
+            # Include a small multipath effect off the direct path.
             near = 0.15 * np.exp(-np.hypot(p.x - (a.x + b.x) / 2, p.y - (a.y + b.y) / 2) / 1.5)
             infl = bl + near
             if infl < 1e-3:
@@ -197,7 +197,7 @@ class Simulator:
 
     async def run(self) -> None:
         rate = self.cfg.sources.simulator.rate_hz
-        log.info("simulator actief: %d personen in %d ruimtes, %.0f Hz",
+        log.info("Simulator running with %d people in %d rooms at %.0f Hz",
                  sum(map(len, self.persons.values())), len(self.cfg.rooms), rate)
         last = time.monotonic()
         while True:

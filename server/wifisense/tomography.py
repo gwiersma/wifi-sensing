@@ -1,14 +1,15 @@
 """Radio Tomographic Imaging (RTI).
 
-Elke link (zender -> ontvanger met bekende posities) is gevoelig voor
-verstoringen in een smalle ellips rond de directe lijn. Met de verstoringsscore
-van alle links reconstrueren we een 2D-beeld van de kamer via geregulariseerde
-kleinste kwadraten:
+Each link between a transmitter and receiver at known positions is
+sensitive to disturbances in a narrow ellipse around the direct path.
+The disturbance scores from all links form a 2D image of the room through
+regularized least squares.
 
     x = (W^T W + alpha * C^-1)^-1 W^T y
 
-waarbij W[i, j] de gevoeligheid van link i voor cel j is en C een ruimtelijke
-covariantie (aangrenzende cellen lijken op elkaar). Pieken in x zijn personen.
+W[i, j] is the sensitivity of link i to cell j, and C is the spatial
+covariance matrix that captures the similarity between neighboring cells.
+Peaks in x represent people.
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ class Tomography:
         self._cache: dict[tuple, np.ndarray] = {}
 
     def link_weights(self, a: tuple[float, float], b: tuple[float, float]) -> np.ndarray:
-        """Gevoeligheid van een link voor elke cel (ellipsmodel)."""
+        """Return the link's sensitivity to each cell using an ellipse model."""
         a, b = np.asarray(a, float), np.asarray(b, float)
         dist = max(np.linalg.norm(b - a), 0.1)
         excess = (np.linalg.norm(self.centers - a, axis=1)
@@ -51,7 +52,7 @@ class Tomography:
         return np.where(excess < self.ellipse, 1.0 / np.sqrt(dist), 0.0)
 
     def link_proximity(self, a, b, p, sigma: float = 0.5) -> float:
-        """Hoe dicht ligt punt p bij de link a-b (0..1), voor houdingsanalyse."""
+        """Return how close point p is to link a-b (0–1) for posture estimation."""
         a, b, p = (np.asarray(v, float) for v in (a, b, p))
         dist = max(np.linalg.norm(b - a), 0.1)
         excess = np.linalg.norm(p - a) + np.linalg.norm(p - b) - dist
@@ -78,9 +79,9 @@ class Tomography:
 
     def peaks(self, img: np.ndarray, threshold: float, min_dist: float, max_peaks: int,
               relative: float = 0.4) -> list[Peak]:
-        """Zoek pieken. Volgende pieken moeten ook minstens `relative` x de
-        sterkste piek zijn, anders zijn het waarschijnlijk zijlobben van dezelfde
-        persoon langs de links."""
+        """Find peaks. Additional peaks must reach at least `relative` times the
+        strongest peak. Weaker peaks are likely sidelobes from the same person
+        along the links."""
         flat = img.ravel().copy()
         out: list[Peak] = []
         top = float(flat.max()) if flat.size else 0.0
@@ -89,7 +90,7 @@ class Tomography:
             if flat[j] < max(threshold, relative * top):
                 break
             c = self.centers[j]
-            # verfijn met gewogen zwaartepunt rond de piek
+            # Refine the position using a weighted centroid around the peak.
             d = np.linalg.norm(self.centers - c, axis=1)
             near = (d < min_dist * 0.5) & (img.ravel() > 0)
             w = img.ravel()[near]
@@ -101,19 +102,19 @@ class Tomography:
     def detect(self, segments, y: np.ndarray, threshold: float, min_dist: float, max_peaks: int,
                relative: float = 0.35, sigma: float = 0.35,
                mask: np.ndarray | None = None) -> tuple[np.ndarray, list[Peak]]:
-        """Meerdere personen vinden met iteratief 'wegverklaren' (CLEAN).
+        """Find multiple people with iterative subtraction (CLEAN).
 
-        1. reconstrueer het beeld uit de (resterende) linkscores,
-        2. neem de sterkste piek als persoon,
-        3. schat hoeveel die persoon elke link verstoort (op basis van de afstand
-           tot de link) en trek dat af van de linkscores,
-        4. herhaal tot er geen significante piek meer over is.
+        1. Reconstruct the image from the remaining link scores.
+        2. Treat the strongest peak as a person.
+        3. Estimate that person's disturbance on each link based on the
+           distance to the link, and subtract it from the link score.
+        4. Repeat until no significant peaks remain.
 
-        Zijlobben van één persoon verdwijnen zo, omdat de links die ze
-        veroorzaken al verklaard zijn. Geeft (volledige beeld, pieken)."""
+        Subtraction removes a person's sidelobes by accounting for their
+        contribution to the affected links. Return (full image, peaks)."""
         y = np.asarray(y, float)
         masked = (lambda im: np.where(mask.reshape(im.shape), 0.0, im)) if mask is not None else (lambda im: im)
-        full = masked(self.image(segments, y))   # uitgesloten cellen nooit tonen/gebruiken
+        full = masked(self.image(segments, y))   # Mask excluded cells for display and detection.
         if not segments:
             return full, []
         A = np.array([a for a, _ in segments], float)
@@ -125,7 +126,7 @@ class Tomography:
         img = full
         for _ in range(max_peaks):
             flat = img.ravel().copy()
-            for pk in peaks:   # niet opnieuw dezelfde plek kiezen
+            for pk in peaks:   # Prevent selecting the same spot again.
                 flat[np.hypot(self.centers[:, 0] - pk.x, self.centers[:, 1] - pk.y) < min_dist] = 0.0
             j = int(np.argmax(flat))
             val = float(flat[j])
@@ -136,7 +137,7 @@ class Tomography:
             near = (d < min_dist * 0.5) & (img.ravel() > 0)
             w = img.ravel()[near]
             pos = (self.centers[near] * w[:, None]).sum(axis=0) / max(w.sum(), 1e-9)
-            # verwachte bijdrage van een persoon op `pos` aan elke link
+            # Expected contribution of a person at `pos` to each link
             excess = np.linalg.norm(A - pos, axis=1) + np.linalg.norm(B - pos, axis=1) - dist
             g = np.exp(-(excess / sigma) ** 2)
             amp = float(g @ res / max(g @ g, 1e-9))

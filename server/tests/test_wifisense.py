@@ -62,7 +62,7 @@ def test_multi_floor_and_shared_node():
     ], "floors": [{"name": "Eerste verdieping", "level": 1}]})
     assert [(f.name, f.level) for f in cfg.floors] == [("Begane grond", 0), ("Eerste verdieping", 1)]
     assert len(cfg.all_positions()["aa:aa:aa:aa:aa:01"]) == 2
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Room names or IDs must be unique"):
         Config.model_validate({"rooms": [{"name": "A"}, {"name": "A"}]})
 
 
@@ -99,23 +99,23 @@ def house(tmp_path):
 
 def test_detects_person_in_correct_room_only(house):
     cfg, eng, sim, t0 = house
-    # de enige persoon hoort bij de woonkamer en komt na ~35 s binnen
+    # The only person is assigned to the living room and enters after ~35 s.
     states = _run(cfg, sim, eng, t0, 120, calibrate_at=t0 + 5)
     assert all(l["calibrated"] for l in states[-1]["links"])
-    late = states[-120:]   # laatste 30 s
+    late = states[-120:]   # Last 30 s
     rooms = {r["id"]: r for r in late[-1]["rooms"]}
     truth = [p for p in sim.persons["woonkamer"] if p.present]
     woon = [s for s in late for r in s["rooms"] if r["id"] == "woonkamer"]
     slaap = [s for s in late for r in s["rooms"] if r["id"] == "slaapkamer"]
-    assert truth, "simulatiepersoon zou aanwezig moeten zijn"
+    assert truth, "The simulated person should be present"
     assert sum(r["presence"] for s in woon for r in s["rooms"] if r["id"] == "woonkamer") > 0.8 * len(woon)
     assert sum(r["presence"] for s in slaap for r in s["rooms"] if r["id"] == "slaapkamer") == 0
-    # positie binnen ~1 m van de werkelijkheid
+    # Detected position within ~1 m of ground truth
     persons = rooms["woonkamer"]["persons"]
     assert persons
     p = truth[0]
     assert min(np.hypot(q["x"] - p.x, q["y"] - p.y) for q in persons) < 1.0
-    # huis- en verdiepingstotalen
+    # House and floor totals
     st = late[-1]
     assert st["presence"] and st["count"] >= 1
     floors = {f["name"]: f for f in st["floors"]}
@@ -142,8 +142,15 @@ def test_web_api(house):
     st = client.get("/api/state").json()
     assert {r["id"] for r in st["rooms"]} == {"woonkamer", "slaapkamer"}
     assert client.post("/api/calibrate", json={"room": "slaapkamer", "duration": 10}).status_code == 200
-    assert client.post("/api/calibrate", json={"room": "bestaat-niet"}).status_code == 400
-    assert client.post("/api/training/record", json={"label": "vliegend"}).status_code == 400
+    response = client.post("/api/calibrate", json={"room": "bestaat-niet"})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Unknown room 'bestaat-niet'"
+    response = client.post("/api/training/record", json={"label": "vliegend"})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Unknown posture 'vliegend'"
+    response = client.get("/api/rooms/bestaat-niet/layout")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Unknown room"
     lay = client.get("/api/rooms/slaapkamer/layout").json()
     lay["nodes"][0]["x"] = 1.23
     assert client.put("/api/rooms/slaapkamer/layout", json=lay).status_code == 200
@@ -190,7 +197,7 @@ def test_mqtt_discovery_per_room_and_floor(house):
     assert got == [("calibrate", "keuken", "20")]
 
 
-# ------------------------------------------------------ ruimtes & zones
+# ------------------------------------------------------ rooms and zones
 def test_room_crud_and_activity(house, tmp_path):
     from fastapi.testclient import TestClient
     from wifisense.web import Hub, create_app
@@ -204,13 +211,13 @@ def test_room_crud_and_activity(house, tmp_path):
     assert r.json()["id"] == "badkamer" and r.json()["name"] == "Grote badkamer" and r.json()["zones"][0]["name"] == "Douche"
     floors = client.get("/api/rooms").json()["floors"]
     assert {f["name"] for f in floors} == {"Begane grond", "Eerste verdieping"}
-    # layout overleeft een herstart
+    # The layout persists across restarts.
     eng2 = Engine(cfg.model_copy(deep=True))
     assert eng2.cfg.room("badkamer").width == 3
     assert client.delete("/api/rooms/badkamer").status_code == 200
     assert cfg.room("badkamer") is None
 
-    # activiteitskaart vult zich en stelt een zitplek voor
+    # The activity map accumulates data and suggests a seating area.
     rt = eng.rooms["woonkamer"]
     for _ in range(200):
         rt.activity.add(1.5, 3.0, "sitting", 1.0)
@@ -257,19 +264,19 @@ def _privacy_run(tmp_path, person_xy, **room_extra):
     t0 = 1000.0
     sim = Simulator(cfg, eng.ingest, lambda r, p: None, seed=5, start=t0)
     p = sim.persons["kamer"][0]
-    p.until = 1e12                       # eerst leeg, kalibreren
+    p.until = 1e12                       # Calibrate with the room empty.
     _run(cfg, sim, eng, t0, 30, calibrate_at=t0 + 3)
-    _freeze(p, *person_xy)               # dan staat er iemand stil op een vaste plek
+    _freeze(p, *person_xy)               # Then have someone stand still in one spot.
     states = _run(cfg, sim, eng, t0 + 30, 30)
-    return [s["rooms"][0] for s in states[-60:]]   # laatste 15 s
+    return [s["rooms"][0] for s in states[-60:]]   # Last 15 s
 
 
 def test_person_in_excluded_strip_is_not_detected(tmp_path):
-    # iemand vlak langs de linkermuur (bijv. de buren aan de andere kant)
+    # Someone near the left wall, such as a neighbor on the other side.
     rooms = _privacy_run(tmp_path, (0.3, 2.0), shared_walls=["left"], shared_wall_margin=1.0)
     assert all(not any(p["x"] < 1.0 for p in r["persons"]) for r in rooms)
-    assert rooms[-1]["excluded_links"], "links langs de gedeelde muur horen uitgesloten te zijn"
-    # het warmtebeeld is in de strook altijd 0
+    assert rooms[-1]["excluded_links"], "Links along the shared wall should be excluded"
+    # The heatmap is zero throughout the strip.
     img = np.array(rooms[-1]["image"]["data"]).reshape(rooms[-1]["image"]["ny"], -1)
     assert img[:, :5].max() == 0
 
@@ -296,28 +303,32 @@ def test_exclude_zone_via_api(house):
 def test_layout_warnings(house):
     cfg, eng, sim, t0 = house
     eng.upsert_room({"shared_walls": ["left"]}, "woonkamer")
-    eng.upsert_room({"width": 4.0}, "woonkamer")      # nodes op x=5 vallen nu buiten de ruimte
+    eng.upsert_room({"width": 4.0}, "woonkamer")      # Nodes at x=5 are now outside the room.
     _run(cfg, sim, eng, t0, 2)
     w = next(r for r in eng.state["rooms"] if r["id"] == "woonkamer")["warnings"]
+    assert any("outside the room" in m for m in w)
+    assert any("shared wall" in m for m in w)
+    cfg.language = "nl"
+    _run(cfg, sim, eng, t0 + 2, 1)
+    w = next(r for r in eng.state["rooms"] if r["id"] == "woonkamer")["warnings"]
     assert any("buiten de ruimte" in m for m in w)
-    assert any("gedeelde muur" in m for m in w)
 
 
-# ------------------------------------------------- vorm & verdiepingen
+# ------------------------------------------------- room shapes and floors
 def test_l_shaped_room_from_boxes(house):
     from fastapi.testclient import TestClient
     from wifisense.web import Hub, create_app
     cfg, eng, sim, t0 = house
     c = TestClient(create_app(eng, Hub()))
-    # L-vorm op de plattegrond: 6x3 bovenaan + 3x3 linksonder, begint op (10, 2)
+    # L-shaped floor plan starting at (10, 2), with a 6x3 top and a 3x3 bottom left.
     r = c.post("/api/rooms/from-boxes", json={"name": "Hal", "floor": "Begane grond", "boxes": [
         {"x": 10, "y": 2, "width": 6, "depth": 3}, {"x": 10, "y": 5, "width": 3, "depth": 3}]})
     assert r.status_code == 200, r.text
     room = r.json()
     assert (room["plan_x"], room["plan_y"], room["width"], room["depth"]) == (10, 2, 6, 6)
     hal = cfg.room("hal")
-    assert hal.contains(1, 1) and hal.contains(1, 5) and not hal.contains(5, 5)   # de 'inham'
-    # één rechthoek die alles dekt = gewone rechthoekige ruimte (geen areas)
+    assert hal.contains(1, 1) and hal.contains(1, 5) and not hal.contains(5, 5)   # The cutout
+    # One rectangle covering the entire room needs no explicit areas.
     r = c.put("/api/rooms/hal/shape", json={"boxes": [{"x": 10, "y": 2, "width": 6, "depth": 6}]})
     assert r.json()["areas"] == []
 
@@ -327,7 +338,7 @@ def test_shape_change_keeps_nodes_in_place(house):
     room = cfg.room("woonkamer")
     n0 = room.nodes[0]
     abs_before = (room.plan_x + n0.x, room.plan_y + n0.y)
-    # ruimte naar links/boven uitbreiden: oorsprong verschuift, nodes moeten mee
+    # Expanding left and up moves the origin and shifts the room-local node coordinates.
     eng.set_room_shape("woonkamer", [{"x": room.plan_x - 1, "y": room.plan_y - 1,
                                       "width": room.width + 1, "depth": room.depth + 1}])
     room = cfg.room("woonkamer")
@@ -336,7 +347,7 @@ def test_shape_change_keeps_nodes_in_place(house):
 
 
 def test_no_detection_outside_room_shape(tmp_path):
-    # L-vormige kamer 5x4 zonder het kwadrant rechtsonder; persoon staat in dat kwadrant
+    # The person stands in the missing bottom-right quadrant of a 5x4 L-shaped room.
     rooms = _privacy_run(tmp_path, (4.0, 3.2), areas=[{"x": 0, "y": 0, "width": 5, "depth": 2.5},
                                                       {"x": 0, "y": 2.5, "width": 2.5, "depth": 1.5}])
     assert all(not any(p["x"] > 2.6 and p["y"] > 2.6 for p in r["persons"]) for r in rooms)
@@ -352,12 +363,12 @@ def test_floor_crud(house):
     assert c.post("/api/floors", json={"name": "Zolder"}).status_code == 400
     assert c.post("/api/floors", json={"name": "Kelder", "level": -1}).json()["level"] == -1
     assert [f["name"] for f in c.get("/api/floors").json()][0] == "Kelder"
-    # hernoemen werkt door in de ruimtes
+    # Renaming a floor updates its rooms.
     c.put("/api/floors/eerste_verdieping", json={"name": "1e verdieping"})
     assert cfg.room("slaapkamer").floor == "1e verdieping"
-    assert c.delete("/api/floors/eerste_verdieping").status_code == 400   # bevat nog een ruimte
+    assert c.delete("/api/floors/eerste_verdieping").status_code == 400   # Still contains a room
     assert c.delete("/api/floors/zolder").status_code == 200
-    # lege verdieping blijft bestaan na een ruimtewijziging
+    # The empty floor persists after a room update.
     c.post("/api/floors", json={"name": "Zolder"})
     eng.upsert_room({"width": 5.5}, "woonkamer")
     assert "Zolder" in [f.name for f in cfg.floors]
@@ -381,7 +392,7 @@ def test_language_and_legacy_posture_labels(house, tmp_path):
         ha._publish_discovery()
         payload = _j.loads(next(v for k, v in published.items() if k.endswith("/woonkamer_presence/config")))
         assert payload["name"] == word and payload["unique_id"].endswith("woonkamer_presence")
-    # oude Nederlandse trainingslabels worden gemigreerd
+    # Legacy Dutch training labels are migrated.
     f = tmp_path / "samples.json"
     f.write_text(_j.dumps({"samples": [{"label": "zittend", "x": [0] * 7}, {"label": "staand", "x": [1] * 7}]}))
     assert PostureModel(f).counts() == {"sitting": 1, "standing": 1}

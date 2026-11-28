@@ -1,13 +1,14 @@
-"""Meet de detectiekwaliteit tegen de simulator (met bekende waarheid).
+"""Compare detections against simulator ground truth.
 
     python -m wifisense.evaluate --persons 1 2 3 --duration 300
 
-Draait sneller dan realtime (eigen klok), kalibreert de lege ruimte en meet
-daarna per tick:
-  * aanwezigheid goed (ja/nee per ruimte),
-  * aantal personen exact goed + verdeling van de afwijking,
-  * plaatsfout (mediaan, meter) van de dichtstbijzijnde detectie,
-  * houding goed + verwarringsmatrix.
+Run faster than real time using a simulated clock. Calibrate the empty room,
+then record the following metrics on each tick.
+
+  * Presence accuracy (yes or no for each room)
+  * Exact count accuracy and the distribution of count errors
+  * Median position error in meters for the nearest detection
+  * Posture accuracy and a confusion matrix
 """
 from __future__ import annotations
 
@@ -47,7 +48,7 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
         t += dt
         n += 1
         sim.step(t, dt)
-        if not calibrated and t >= t0 + 5:      # de simulatie begint met ~35 s lege ruimtes
+        if not calibrated and t >= t0 + 5:      # Rooms are empty for the first ~35 s of the simulation.
             eng.start_calibration(25)
             calibrated = True
         if n % tick_every:
@@ -86,12 +87,12 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
 def _print(r: dict) -> None:
     loc = f"{r['location_median_m']:.2f} m" if r["location_median_m"] is not None else "–"
     diffs = ", ".join(f"{k}: {v:.0%}" for k, v in r["count_diff"].items())
-    print(f"\n== {r['persons']} persoon/personen")
-    print(f"aanwezigheid goed  {r['presence']:.0%}")
-    print(f"aantal exact goed  {r['count_exact']:.0%}   (afwijking: {diffs})")
-    print(f"plaatsfout mediaan {loc}")
-    print(f"houding goed       {r['posture']:.0%}")
-    print("verwarring (rij = werkelijk, kolom = gedetecteerd):")
+    print(f"\n== {r['persons']} person(s)")
+    print(f"presence correct     {r['presence']:.0%}")
+    print(f"count exactly right  {r['count_exact']:.0%}   (deviation: {diffs})")
+    print(f"median position error {loc}")
+    print(f"posture correct      {r['posture']:.0%}")
+    print("confusion (row = actual, column = detected):")
     print("            " + " ".join(f"{p:>8}" for p in POSTURES))
     for a in POSTURES:
         print(f"  {a:>8}  " + " ".join(f"{r['confusion'].get((a, b), 0):>8}" for b in POSTURES))

@@ -1,4 +1,4 @@
-"""Start de wifisense server: bronnen -> engine -> web + MQTT."""
+"""Start the WiFi Sensing server with its data sources, engine, web interface, and MQTT integration."""
 from __future__ import annotations
 
 import argparse
@@ -26,7 +26,7 @@ async def amain(config_path: str | None) -> None:
     engine = Engine(cfg)
     hub = Hub()
     tasks: list[asyncio.Task] = []
-    log.info("%d ruimtes op %d verdiepingen: %s", len(cfg.rooms), len(cfg.floors),
+    log.info("%d rooms on %d floors: %s", len(cfg.rooms), len(cfg.floors),
              ", ".join(f"{r.name} ({r.floor})" for r in cfg.rooms))
 
     if sim.enabled:
@@ -69,14 +69,14 @@ async def amain(config_path: str | None) -> None:
                     mqtt.publish(state)
                     last_mqtt = t0
             except Exception:  # noqa: BLE001
-                log.exception("fout in verwerkingsloop")
+                log.exception("Error in the processing loop")
             await asyncio.sleep(max(0.0, period - (time.monotonic() - t0)))
 
     tasks.append(asyncio.create_task(ticker()))
 
     server = uvicorn.Server(uvicorn.Config(create_app(engine, hub), host=cfg.web.host,
                                            port=cfg.web.port, log_level="warning"))
-    log.info("webinterface op http://%s:%d", cfg.web.host, cfg.web.port)
+    log.info("Web interface at http://%s:%d", cfg.web.host, cfg.web.port)
 
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

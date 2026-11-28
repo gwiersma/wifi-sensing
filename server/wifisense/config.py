@@ -16,13 +16,13 @@ def slug(s: str) -> str:
 
 
 class Node(BaseModel):
-    """Een vaste zender/ontvanger met bekende positie (meter, in kamer-coördinaten)."""
+    """A fixed transmitter or receiver with a known position in room-local meters."""
 
     id: str
     mac: str
     x: float
     y: float
-    z: float = 1.0            # hoogte; mix lage en hoge nodes voor houdingsschatting
+    z: float = 1.0            # Height in meters. Mix low and high nodes to estimate posture.
 
     @field_validator("mac")
     @classmethod
@@ -42,8 +42,8 @@ class Zone(BaseModel):
 
 
 class Area(BaseModel):
-    """Een rechthoekig stuk vloer (meter). Meerdere areas samen vormen één ruimte
-    (bijv. een L-vormige woonkamer)."""
+    """A rectangular floor area in meters. Multiple areas can form one room,
+    such as an L-shaped living room."""
 
     x: float
     y: float
@@ -55,28 +55,28 @@ class Area(BaseModel):
 
 
 class Room(BaseModel):
-    """Een ruimte met eigen nodes. Een link telt mee voor een ruimte als zender
-    én ontvanger in die ruimte staan. Een node mag in meerdere ruimtes staan
-    (bijv. op een gedeelde muur), met per ruimte eigen coördinaten."""
+    """A room with its own nodes. A link counts toward a room when both
+    endpoints are in it. A node can belong to multiple rooms, such as when
+    it sits on a shared wall, with coordinates defined separately for each room."""
 
     name: str = "Living room"
     id: str = ""
     floor: str = "Ground floor"
-    plan_x: float = 0.0       # positie van de linkerbovenhoek op de plattegrond van de verdieping
+    plan_x: float = 0.0       # Top-left corner on the floor plan
     plan_y: float = 0.0
-    width: float = 5.0        # meter (x)
-    depth: float = 4.0        # meter (y)
-    cell_size: float = 0.2    # resolutie van het tomografie-raster
+    width: float = 5.0        # Meters (x)
+    depth: float = 4.0        # Meters (y)
+    cell_size: float = 0.2    # Tomography grid resolution
     nodes: list[Node] = Field(default_factory=list)
     access_point: Node | None = None
     zones: list[Zone] = Field(default_factory=list)
-    # vorm van de ruimte (kamer-coördinaten); leeg = de hele rechthoek width x depth
+    # Room shape in room-local coordinates. An empty list uses the full width-by-depth rectangle.
     areas: list[Area] = Field(default_factory=list)
-    # privacy: gebieden waar niet gedetecteerd mag worden (bijv. langs een muur met de buren)
+    # Exclude areas from detection for privacy, such as along a wall shared with neighbors.
     exclude_zones: list[Zone] = Field(default_factory=list)
-    # muren die je deelt met de buren: top (y=0), bottom (y=depth), left (x=0), right (x=width)
+    # Walls shared with neighbors are top (y=0), bottom (y=depth), left (x=0), or right (x=width).
     shared_walls: list[Literal["top", "bottom", "left", "right"]] = Field(default_factory=list)
-    shared_wall_margin: float = Field(0.75, ge=0.0, le=3.0)  # breedte (m) van de uitsluitingsstrook langs een gedeelde muur
+    shared_wall_margin: float = Field(0.75, ge=0.0, le=3.0)  # Width in meters of the exclusion strip along a shared wall
 
     @model_validator(mode="after")
     def _id(self):
@@ -85,7 +85,7 @@ class Room(BaseModel):
         return self
 
     def exclusion_rects(self) -> list[Zone]:
-        """Alle uitgesloten gebieden: expliciete zones + stroken langs gedeelde muren."""
+        """Return explicit exclusion zones and exclusion strips along shared walls."""
         m = self.shared_wall_margin
         strips = {
             "top": Zone(name="gedeelde muur (boven)", x=0, y=0, width=self.width, depth=m),
@@ -102,18 +102,18 @@ class Room(BaseModel):
         return list(self.areas) or [Area(x=0, y=0, width=self.width, depth=self.depth)]
 
     def contains(self, x: float, y: float, tol: float = 0.0) -> bool:
-        """Ligt (x, y) op de vloer van deze ruimte (binnen één van de areas)?"""
+        """Return whether (x, y) lies within any floor area of the room."""
         return any(a.contains(x, y, tol) for a in self.area_rects())
 
     def is_blocked(self, x: float, y: float) -> bool:
-        """Hier mag niets gedetecteerd worden: buiten de vorm, of uitgesloten (privacy)."""
+        """Return whether the point is outside the room shape or excluded for privacy."""
         return not self.contains(x, y) or self.is_excluded(x, y)
 
 
 class Floor(BaseModel):
     name: str
     id: str = ""
-    level: int = 0            # 0 = begane grond, 1 = eerste verdieping, -1 = kelder
+    level: int = 0            # 0 = ground floor, 1 = first floor, -1 = basement
 
     @model_validator(mode="after")
     def _id(self):
@@ -129,20 +129,20 @@ class UdpSource(BaseModel):
 
 
 class MonitorSource(BaseModel):
-    """Linux WiFi-interface in monitor mode als extra (RSSI-)ontvanger."""
+    """A Linux WiFi interface in monitor mode acting as an additional RSSI receiver."""
 
     enabled: bool = False
     interface: str = "wlan1"
-    setup: bool = True        # zet de interface zelf in monitor mode (vereist NET_ADMIN)
+    setup: bool = True        # Enable monitor mode on the interface (requires NET_ADMIN).
     channel: int | None = None
     node_id: str = "linux-monitor"
-    mac: str = "02:00:00:00:00:01"   # virtueel adres van deze ontvanger in de links
-    room: str | None = None   # id of naam van de ruimte waar de adapter staat
+    mac: str = "02:00:00:00:00:01"   # Virtual address for this receiver in links
+    room: str | None = None   # ID or name of the room containing the adapter
     x: float = 0.0
     y: float = 0.0
     z: float = 1.0
     max_rate_hz: float = 25.0
-    accept_unknown: bool = False      # ook frames van niet-geconfigureerde zenders gebruiken
+    accept_unknown: bool = False      # Also use frames from unconfigured transmitters.
 
     @field_validator("mac")
     @classmethod
@@ -152,7 +152,7 @@ class MonitorSource(BaseModel):
 
 class SimulatorSource(BaseModel):
     enabled: bool = False
-    persons: int = 3          # verdeeld over de ruimtes
+    persons: int = 3          # Spread across the rooms
     rate_hz: float = 20.0
 
 
@@ -163,20 +163,20 @@ class Sources(BaseModel):
 
 
 class Detection(BaseModel):
-    window_s: float = 2.0             # venster voor bewegings-features
-    tick_hz: float = 4.0              # hoe vaak de state berekend wordt
-    link_timeout_s: float = 5.0       # link geldt als offline zonder data
-    presence_threshold: float = 0.25  # min. tomografie-intensiteit voor een persoon
-    min_person_distance: float = 0.9  # meter tussen twee personen
-    max_persons: int = 6              # per ruimte
-    person_hold_s: float = 5.0        # persoon blijft zo lang na laatste detectie
-    secondary_peak_ratio: float = 0.65  # extra persoon moet >= dit x de sterkste zijn
-    person_sigma: float = 0.5         # breedte (m) van iemands invloed op een link (CLEAN)
-    link_ellipse_width: float = 0.35  # breedte (m) van de gevoelige zone rond een link
+    window_s: float = 2.0             # Window for motion features
+    tick_hz: float = 4.0              # How often to compute state
+    link_timeout_s: float = 5.0       # Time without data before a link goes offline
+    presence_threshold: float = 0.25  # Minimum tomography intensity for a person
+    min_person_distance: float = 0.9  # Meters between two people
+    max_persons: int = 6              # Per room
+    person_hold_s: float = 5.0        # How long to retain a person after the last detection
+    secondary_peak_ratio: float = 0.65  # Minimum fraction of the strongest peak for an additional person
+    person_sigma: float = 0.5         # Width in meters of a person's influence on a link (CLEAN)
+    link_ellipse_width: float = 0.35  # Width in meters of the sensitive region around a link
     regularization: float = 3.0
-    low_link_max_height: float = 0.8  # gemiddelde linkhoogte <= dit telt als "laag"
-    high_link_min_height: float = 1.2 # gemiddelde linkhoogte >= dit telt als "hoog"
-    baseline_adapt_s: float = 900.0   # langzame aanpassing van de lege-kamer baseline
+    low_link_max_height: float = 0.8  # Maximum average height for a low link
+    high_link_min_height: float = 1.2 # Minimum average height for a high link
+    baseline_adapt_s: float = 900.0   # Slow adjustment of the empty-room baseline
     knn_k: int = 5
 
 
@@ -205,18 +205,18 @@ class Config(BaseModel):
     mqtt: Mqtt = Mqtt()
     web: Web = Web()
     data_dir: str = "/data"
-    language: Literal["en", "nl"] = "en"   # taal van Home Assistant-entiteiten en zone-voorstellen
+    language: Literal["en", "nl"] = "en"   # Language of Home Assistant entities and suggested zones
     _rooms_configured: bool = PrivateAttr(default=False)
 
     @property
     def rooms_configured(self) -> bool:
-        """False als er geen ruimtes in de config stonden (dan is er één standaardruimte)."""
+        """Return False when the configuration defines no rooms and a default room is used."""
         return self._rooms_configured
 
     @model_validator(mode="before")
     @classmethod
     def _single_room_compat(cls, data):
-        """Oude/simpele vorm: `room:` + `nodes:` + `zones:` op het hoogste niveau."""
+        """Support the legacy format with top-level `room`, `nodes`, and `zones` keys."""
         if isinstance(data, dict) and "rooms" not in data and any(k in data for k in ("room", "nodes")):
             data = dict(data)
             room = dict(data.pop("room", {}) or {})
@@ -233,8 +233,8 @@ class Config(BaseModel):
             self.rooms = [Room()]
         ids = [r.id for r in self.rooms]
         if len(set(ids)) != len(ids):
-            raise ValueError(f"ruimtenamen/id's moeten uniek zijn: {ids}")
-        # verdiepingen die alleen in rooms genoemd worden automatisch aanmaken
+            raise ValueError(f"Room names or IDs must be unique: {ids}")
+        # Create floors referenced only by rooms.
         known = {f.name for f in self.floors}
         for r in self.rooms:
             if r.floor not in known:
@@ -253,7 +253,7 @@ class Config(BaseModel):
         return None
 
     def room_positions(self, room: Room) -> dict[str, Node]:
-        """Alle bekende posities in een ruimte, op MAC-adres."""
+        """Return all known positions in a room by MAC address."""
         out = {n.mac: n for n in room.nodes}
         if room.access_point:
             out[room.access_point.mac] = room.access_point
@@ -271,7 +271,7 @@ class Config(BaseModel):
 
 
 def _apply_env(cfg: dict) -> dict:
-    """Een paar handige overrides via environment (bijv. in docker-compose)."""
+    """Apply configuration overrides from environment variables, such as those set by Docker Compose."""
     env = os.environ
     mqtt = cfg.setdefault("mqtt", {})
     for key, var in [("host", "MQTT_HOST"), ("port", "MQTT_PORT"),

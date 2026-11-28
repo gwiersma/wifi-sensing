@@ -30,6 +30,9 @@ TEXTS: dict[str, dict[str, str]] = {
         "zone.lying": "Lying area",
         "zone.standing": "Standing area",
         "zone.walking": "Walkway",
+        "warn.node_outside": "Node {node} is outside the room ({x:.1f}, {y:.1f}); move it.",
+        "warn.node_excluded": "Node {node} is on/next to a shared wall or in a private zone; move it to an interior wall.",
+        "warn.few_nodes": "Fewer than 3 nodes: position and people count are unreliable.",
     },
     "nl": {
         "someone_home": "Iemand thuis",
@@ -56,6 +59,9 @@ TEXTS: dict[str, dict[str, str]] = {
         "zone.lying": "Ligplek",
         "zone.standing": "Staplek",
         "zone.walking": "Looproute",
+        "warn.node_outside": "Node {node} staat buiten de ruimte ({x:.1f}, {y:.1f}); verplaats hem.",
+        "warn.node_excluded": "Node {node} staat op/naast een gedeelde muur of in een privézone; verplaats hem naar een binnenmuur.",
+        "warn.few_nodes": "Minder dan 3 nodes: positie en aantal personen zijn dan onbetrouwbaar.",
     },
 }
 

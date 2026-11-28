@@ -1,4 +1,4 @@
-"""Webinterface + REST/WebSocket API."""
+"""Web interface with REST and WebSocket APIs."""
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +19,7 @@ STATIC = Path(__file__).parent / "static"
 
 class CalibrateReq(BaseModel):
     duration: float = 30.0
-    room: str | None = None      # None = alle ruimtes
+    room: str | None = None      # None applies to all rooms.
 
 
 class RecordReq(BaseModel):
@@ -69,7 +69,7 @@ class FloorReq(BaseModel):
 
 
 class Hub:
-    """Houdt WebSocket-clients bij en stuurt elke tick de nieuwe state."""
+    """Track WebSocket clients and send updated state on every tick."""
 
     def __init__(self):
         self.clients: set[WebSocket] = set()
@@ -129,7 +129,7 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
     async def get_layout(room_id: str):
         room = engine.cfg.room(room_id)
         if room is None:
-            raise HTTPException(404, "onbekende ruimte")
+            raise HTTPException(404, "Unknown room")
         return {"nodes": [n.model_dump() for n in room.nodes]}
 
     @app.put("/api/rooms/{room_id}/layout")
@@ -140,7 +140,7 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
             raise HTTPException(400, str(e)) from e
         return {"ok": True}
 
-    # ---------------------------------------------- ruimtes & zones beheren
+    # ---------------------------------------------- room and zone management
     def _room_json(room):
         return room.model_dump()
 
@@ -158,7 +158,7 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
 
     @app.put("/api/rooms/{room_id}")
     async def update_room(room_id: str, req: RoomReq):
-        """Wijzig naam/verdieping/afmetingen/plattegrondpositie/zones (velden die je weglaat blijven)."""
+        """Update the name, floor, dimensions, floor-plan position, or zones. Omitted fields retain their values."""
         try:
             return _room_json(engine.upsert_room(req.model_dump(exclude_none=True), room_id))
         except ValueError as e:
@@ -174,7 +174,7 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
 
     @app.put("/api/rooms/{room_id}/shape")
     async def room_shape(room_id: str, req: ShapeReq):
-        """Vorm van een ruimte uit rechthoeken in verdiepings-coördinaten (meter)."""
+        """Set the room shape from rectangles in floor-plan coordinates in meters."""
         try:
             return _room_json(engine.set_room_shape(room_id, [b.model_dump() for b in req.boxes]))
         except ValueError as e:
@@ -182,14 +182,14 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
 
     @app.post("/api/rooms/from-boxes")
     async def room_from_boxes(req: NewShapeReq):
-        """Nieuwe ruimte uit getekende rechthoeken (verdiepings-coördinaten)."""
+        """Create a room from rectangles drawn in floor-plan coordinates."""
         try:
             return _room_json(engine.set_room_shape(None, [b.model_dump() for b in req.boxes],
                                                     {"name": req.name, "floor": req.floor}))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
-    # ---------------------------------------------------------- verdiepingen
+    # --------------------------------------------------------------- floors
     @app.get("/api/floors")
     async def floors():
         return [f.model_dump() for f in engine.cfg.floors]
@@ -218,7 +218,7 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
 
     @app.get("/api/rooms/{room_id}/activity")
     async def activity(room_id: str):
-        """Activiteitskaart (0..255 per cel, per houding) + voorgestelde zones."""
+        """Return the activity map (0–255 per cell and posture) and suggested zones."""
         try:
             return engine.room_activity(room_id)
         except ValueError as e:
@@ -240,7 +240,7 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
             if engine.state:
                 await sock.send_text(json.dumps(engine.state))
             while True:
-                await sock.receive_text()   # alleen om disconnects te zien
+                await sock.receive_text()   # Wait for client disconnects.
         except WebSocketDisconnect:
             pass
         finally:
