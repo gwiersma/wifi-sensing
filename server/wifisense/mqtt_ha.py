@@ -176,6 +176,25 @@ class HomeAssistantMqtt:
         self._entity("button", f"{k}_calibrate", dev, {
             "name": self.T("calibrate_room"), "icon": "mdi:tune", "entity_category": "config",
             "command_topic": f"{self.base}/room/{room.id}/cmd/calibrate", "payload_press": "30"})
+        self._radar_discovery(room, dev, st)
+
+    def _radar_discovery(self, room: Room, dev: dict, st: str) -> None:
+        """Vital signs exist only for rooms with a radar that reports them; never from WiFi."""
+        radar, k = room.radar, room.id
+        if radar is None:
+            return
+        if radar.heart_rate_entity:
+            self._entity("sensor", f"{k}_heart_rate", dev, {
+                "name": self.T("heart_rate_radar"), "state_topic": st, "state_class": "measurement",
+                "icon": "mdi:heart-pulse", "unit_of_measurement": "bpm",
+                "value_template": "{{ value_json.heart_rate_bpm }}",
+                "json_attributes_topic": st,
+                "json_attributes_template": "{{ {'source': value_json.heart_rate_source} | tojson }}"})
+        if radar.breathing_entity:
+            self._entity("sensor", f"{k}_radar_breathing_rate", dev, {
+                "name": self.T("breathing_rate_radar"), "state_topic": st, "state_class": "measurement",
+                "icon": "mdi:lungs", "unit_of_measurement": self.T("unit_breaths"),
+                "value_template": "{{ value_json.radar_breathing_bpm }}"})
 
     # ------------------------------------------------------------ callbacks
     def _on_connect(self, client, userdata, flags, reason_code, properties=None) -> None:
@@ -225,6 +244,8 @@ class HomeAssistantMqtt:
                 "persons": [{k: p[k] for k in ("id", "x", "y", "posture", "confidence")} for p in r["persons"]],
                 "zones": {z["name"]: {"count": z["count"], "occupied": z["occupied"]} for z in r["zones"]},
             }
+            payload.update(heart_rate_bpm=r.get("heart_rate_bpm"), heart_rate_source=r.get("heart_rate_source"),
+                           radar_breathing_bpm=(r.get("radar") or {}).get("breathing_bpm"))
             self.client.publish(f"{self.base}/room/{r['id']}/state", json.dumps(payload))
             # one event per confirmed fall (for automations that want a trigger, not a state)
             fall = r.get("fall")
