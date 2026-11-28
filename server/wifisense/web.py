@@ -44,6 +44,28 @@ class RoomReq(BaseModel):
     exclude_zones: list[dict] | None = None
     shared_walls: list[str] | None = None
     shared_wall_margin: float | None = None
+    areas: list[dict] | None = None
+
+
+class Box(BaseModel):
+    x: float
+    y: float
+    width: float
+    depth: float
+
+
+class ShapeReq(BaseModel):
+    boxes: list[Box]
+
+
+class NewShapeReq(ShapeReq):
+    name: str
+    floor: str = "Begane grond"
+
+
+class FloorReq(BaseModel):
+    name: str | None = None
+    level: int | None = None
 
 
 class Hub:
@@ -142,6 +164,50 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
     async def delete_room(room_id: str):
         try:
             engine.delete_room(room_id)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"ok": True}
+
+    @app.put("/api/rooms/{room_id}/shape")
+    async def room_shape(room_id: str, req: ShapeReq):
+        """Vorm van een ruimte uit rechthoeken in verdiepings-coördinaten (meter)."""
+        try:
+            return _room_json(engine.set_room_shape(room_id, [b.model_dump() for b in req.boxes]))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/rooms/from-boxes")
+    async def room_from_boxes(req: NewShapeReq):
+        """Nieuwe ruimte uit getekende rechthoeken (verdiepings-coördinaten)."""
+        try:
+            return _room_json(engine.set_room_shape(None, [b.model_dump() for b in req.boxes],
+                                                    {"name": req.name, "floor": req.floor}))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    # ---------------------------------------------------------- verdiepingen
+    @app.get("/api/floors")
+    async def floors():
+        return [f.model_dump() for f in engine.cfg.floors]
+
+    @app.post("/api/floors")
+    async def create_floor(req: FloorReq):
+        try:
+            return engine.upsert_floor(req.model_dump(exclude_none=True)).model_dump()
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.put("/api/floors/{floor_id}")
+    async def update_floor(floor_id: str, req: FloorReq):
+        try:
+            return engine.upsert_floor(req.model_dump(exclude_none=True), floor_id).model_dump()
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.delete("/api/floors/{floor_id}")
+    async def delete_floor(floor_id: str):
+        try:
+            engine.delete_floor(floor_id)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return {"ok": True}

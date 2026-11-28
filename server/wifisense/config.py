@@ -41,6 +41,19 @@ class Zone(BaseModel):
         return self.x <= x <= self.x + self.width and self.y <= y <= self.y + self.depth
 
 
+class Area(BaseModel):
+    """Een rechthoekig stuk vloer (meter). Meerdere areas samen vormen één ruimte
+    (bijv. een L-vormige woonkamer)."""
+
+    x: float
+    y: float
+    width: float = Field(gt=0)
+    depth: float = Field(gt=0)
+
+    def contains(self, x: float, y: float, tol: float = 0.0) -> bool:
+        return self.x - tol <= x <= self.x + self.width + tol and self.y - tol <= y <= self.y + self.depth + tol
+
+
 class Room(BaseModel):
     """Een ruimte met eigen nodes. Een link telt mee voor een ruimte als zender
     én ontvanger in die ruimte staan. Een node mag in meerdere ruimtes staan
@@ -57,6 +70,8 @@ class Room(BaseModel):
     nodes: list[Node] = Field(default_factory=list)
     access_point: Node | None = None
     zones: list[Zone] = Field(default_factory=list)
+    # vorm van de ruimte (kamer-coördinaten); leeg = de hele rechthoek width x depth
+    areas: list[Area] = Field(default_factory=list)
     # privacy: gebieden waar niet gedetecteerd mag worden (bijv. langs een muur met de buren)
     exclude_zones: list[Zone] = Field(default_factory=list)
     # muren die je deelt met de buren: top (y=0), bottom (y=depth), left (x=0), right (x=width)
@@ -82,6 +97,17 @@ class Room(BaseModel):
 
     def is_excluded(self, x: float, y: float) -> bool:
         return any(z.contains(x, y) for z in self.exclusion_rects())
+
+    def area_rects(self) -> list[Area]:
+        return list(self.areas) or [Area(x=0, y=0, width=self.width, depth=self.depth)]
+
+    def contains(self, x: float, y: float, tol: float = 0.0) -> bool:
+        """Ligt (x, y) op de vloer van deze ruimte (binnen één van de areas)?"""
+        return any(a.contains(x, y, tol) for a in self.area_rects())
+
+    def is_blocked(self, x: float, y: float) -> bool:
+        """Hier mag niets gedetecteerd worden: buiten de vorm, of uitgesloten (privacy)."""
+        return not self.contains(x, y) or self.is_excluded(x, y)
 
 
 class Floor(BaseModel):
