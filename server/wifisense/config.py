@@ -111,10 +111,28 @@ class Room(BaseModel):
         return not self.contains(x, y) or self.is_excluded(x, y)
 
 
+class FloorPlan(BaseModel):
+    """A floor plan image drawn beneath the meter grid as a tracing guide.
+
+    The image's top-left pixel lands on floor coordinates (x0, y0) in meters.
+    The image is scaled by scale_m_per_px and rotated clockwise around that
+    corner by rotation_deg. The file lives in data_dir/floorplans/<floor_id>.<format>.
+    """
+
+    format: Literal["png", "jpg", "svg"] | None = None   # None: calibration without an image
+    version: int = 0          # Increases on every upload so clients can bust caches.
+    x0: float = Field(0.0, allow_inf_nan=False)
+    y0: float = Field(0.0, allow_inf_nan=False)
+    scale_m_per_px: float = Field(0.01, gt=0, le=1000)
+    rotation_deg: float = Field(0.0, ge=-360, le=360)
+    opacity: float = Field(0.5, ge=0, le=1)
+
+
 class Floor(BaseModel):
     name: str
     id: str = ""
     level: int = 0            # 0 = ground floor, 1 = first floor, -1 = basement
+    plan: FloorPlan | None = None
 
     @model_validator(mode="after")
     def _id(self):

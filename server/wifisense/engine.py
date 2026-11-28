@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from collections import Counter, deque
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import Area, Config, Floor, Node, Room
+from .config import Area, Config, Floor, FloorPlan, Node, Room
 from .activity import ActivityMap
 from .breathing import estimate, link_series
 from .i18n import t as tr
@@ -21,6 +22,9 @@ from .protocol import Sample
 from .tomography import Tomography
 
 log = logging.getLogger(__name__)
+
+FLOOR_PLAN_FORMATS = ("png", "jpg", "svg")
+_SAFE_FLOOR_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 # ------------------------------------------------------------------ tracker
@@ -605,7 +609,73 @@ class Engine:
             if any(r.floor == floor.name for r in self.cfg.rooms):
                 raise ValueError("Move or delete the remaining rooms before deleting this floor")
             self.cfg.floors.remove(floor)
+            if _SAFE_FLOOR_ID.fullmatch(floor.id):
+                self._remove_floor_plan_files(floor.id)
             self._save_layout()
+
+    # ----------------------------------------------------------- floor plans
+    def _plan_floor(self, floor_id: str) -> Floor:
+        """Return the floor for a floor plan request. Raise KeyError for an
+        unknown floor and ValueError when its ID is not a safe file name."""
+        floor = self._floor(floor_id)
+        if floor is None:
+            raise KeyError(f"Unknown floor {floor_id!r}")
+        if not _SAFE_FLOOR_ID.fullmatch(floor.id):
+            raise ValueError(f"Floor ID {floor.id!r} cannot be used as a file name")
+        return floor
+
+    def _floor_plan_dir(self) -> Path:
+        return self.data_dir / "floorplans"
+
+    def _remove_floor_plan_files(self, floor_id: str) -> None:
+        for fmt in FLOOR_PLAN_FORMATS:
+            (self._floor_plan_dir() / f"{floor_id}.{fmt}").unlink(missing_ok=True)
+
+    def floor_plan_file(self, floor_id: str) -> tuple[Path, str] | None:
+        """Return the stored image path and format of a floor, or None without an image."""
+        floor = self._plan_floor(floor_id)
+        fmt = floor.plan.format if floor.plan else None
+        if fmt not in FLOOR_PLAN_FORMATS:
+            return None
+        path = self._floor_plan_dir() / f"{floor.id}.{fmt}"
+        return (path, fmt) if path.is_file() else None
+
+    def set_floor_plan_image(self, floor_id: str, fmt: str, data: bytes) -> Floor:
+        """Store an already validated image and keep the existing calibration."""
+        if fmt not in FLOOR_PLAN_FORMATS:
+            raise ValueError(f"Unsupported floor plan format {fmt!r}")
+        with self.lock:
+            floor = self._plan_floor(floor_id)
+            folder = self._floor_plan_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            tmp = folder / f".{floor.id}.upload"
+            tmp.write_bytes(data)
+            self._remove_floor_plan_files(floor.id)
+            tmp.replace(folder / f"{floor.id}.{fmt}")
+            old = floor.plan or FloorPlan()
+            floor.plan = old.model_copy(update={"format": fmt, "version": old.version + 1})
+            self._save_layout()
+            return floor
+
+    def delete_floor_plan(self, floor_id: str) -> Floor:
+        """Remove the image and its calibration from a floor."""
+        with self.lock:
+            floor = self._plan_floor(floor_id)
+            self._remove_floor_plan_files(floor.id)
+            floor.plan = None
+            self._save_layout()
+            return floor
+
+    def set_floor_plan_calibration(self, floor_id: str, data: dict) -> Floor:
+        """Update the position, scale, rotation, or opacity of a floor plan.
+        Omitted fields retain their values."""
+        with self.lock:
+            floor = self._plan_floor(floor_id)
+            old = floor.plan or FloorPlan()
+            merged = {**old.model_dump(), **{k: v for k, v in data.items() if k not in ("format", "version")}}
+            floor.plan = FloorPlan.model_validate(merged)
+            self._save_layout()
+            return floor
 
     # -------------------------------------------------------------- shape
     def set_room_shape(self, room_id: str | None, boxes: list[dict], extra: dict | None = None) -> Room:
@@ -878,7 +948,8 @@ class Engine:
             floors.append({"id": f.id, "name": f.name, "level": f.level,
                            "rooms": [r["id"] for r in fr],
                            "presence": any(r["presence"] for r in fr),
-                           "count": sum(r["count"] for r in fr)})
+                           "count": sum(r["count"] for r in fr),
+                           "plan": f.plan.model_dump() if f.plan else None})
 
         links = []
         for (tx, rx), l in self.links.items():

@@ -61,7 +61,11 @@ function setConnection(key) {
 }
 
 async function api(method, url, body) {
-  const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const form = body instanceof FormData;   // Multipart uploads set their own Content-Type.
+  const r = await fetch(url, {
+    method, headers: form ? undefined : { "Content-Type": "application/json" },
+    body: form ? body : body ? JSON.stringify(body) : undefined,
+  });
   if (!r.ok) {
     const { detail } = await r.json().catch(() => ({}));
     const message = Array.isArray(detail) ? detail.map(({ loc, msg }) => `${loc.slice(1).join(".")}: ${msg}`).join("; ") : detail;
@@ -396,8 +400,17 @@ function renderPlan(st) {
   const sidePad = roomEd.drawingRoom ? 4.5 : 1;
   const topPad = roomEd.drawingRoom ? 4.5 : HEADROOM;
   const bottomPad = roomEd.drawingRoom ? 4.5 : 0.95;
-  if (!roomEd.drag) plan.setAttribute("viewBox", rooms.length
-    ? `${(minX - sidePad) * S} ${(minY - topPad) * S} ${(maxX - minX + 2 * sidePad) * S} ${(maxY - minY + topPad + bottomPad) * S}`
+  let bounds = rooms.length ? { minX, minY, maxX, maxY } : null;
+  const backdrop = renderFloorPlanLayer();
+  if (backdrop && roomEd.active && !ui.editing) {
+    // Fit the whole floor plan image while tracing rooms.
+    bounds = bounds ? {
+      minX: Math.min(bounds.minX, backdrop.minX), minY: Math.min(bounds.minY, backdrop.minY),
+      maxX: Math.max(bounds.maxX, backdrop.maxX), maxY: Math.max(bounds.maxY, backdrop.maxY),
+    } : backdrop;
+  }
+  if (!roomEd.drag) plan.setAttribute("viewBox", bounds
+    ? `${(bounds.minX - sidePad) * S} ${(bounds.minY - topPad) * S} ${(bounds.maxX - bounds.minX + 2 * sidePad) * S} ${(bounds.maxY - bounds.minY + topPad + bottomPad) * S}`
     : selectedFloor() ? "-50 -50 700 500" : "0 0 100 100");
   renderMarkup($("#plan-rooms"), out + foreground);
   renderMeterGrid(roomEd.active && !ui.editing && !!selectedFloor());
@@ -558,6 +571,7 @@ function svgPoint(evt, el, inverse = el.getScreenCTM().inverse()) {
 plan.addEventListener("pointerdown", (e) => {
   excludedLinkTooltip.hidden = true;
   if (e.button !== 0 || ui.layoutBusy || ui.drag || roomEd.busy || roomEd.drag || (roomEd.active && roomEd.resetting && !ui.editing)) return;
+  if (floorPlanPointer(e)) return;
   const roomEl = e.target.closest("[data-room]");
   if (roomEl && startActivityZoneDrag(e, roomEl)) return;
   if (startBoxDrag(e, roomEl) || !roomEl) return;
