@@ -99,6 +99,18 @@ you go. If you open an issue, attach it.
 - [ ] After training: standing vs sitting vs lying correct in ≥ 70 % of the samples.
 - [ ] Walking is recognised while moving.
 
+### Phase 3b: breathing rate (30 min)
+
+1. One person sits still on the couch or lies on the bed for 3 minutes.
+2. A second person counts their breaths for 60 s, three times, using a stopwatch.
+3. Compare the counts with the room card's breathing rate (or the HA *Breathing rate* sensor).
+4. Repeat at 1 m, 2 m and 3 m from the nearest link, and with the person reading or using a phone.
+
+**Pass:**
+- [ ] A rate appears within ~45 s of sitting still.
+- [ ] The rate is within ±2 breaths/min of the manual count for at least 2 of the 3 positions.
+- [ ] No rate is shown while walking, or in an empty room over 10 minutes.
+
 ## Phase 4: multiple people (1 h, two or three people)
 
 **Goal:** know the counting limits.
@@ -174,6 +186,7 @@ Wi-Fi: <router/mesh model>, channel <n>, BSSID lock: yes/no, TX power: <dBm>
 | 1 Bench | pass/fail | link rates: … |
 | 2 Presence | pass/fail | false positives: …, still-person retention: …% |
 | 3 Position/posture | pass/fail | median error: … m, posture: …% (before/after training) |
+| 3b Breathing | pass/fail | error vs. manual count at 1/2/3 m: … |
 | 4 Multi-person | pass/fail | 4a …%, 4b …, 4c …%, 4d … |
 | 5 Multi-room/floor | pass/fail | ghost detections: … |
 | 6 Home Assistant | pass/fail | |
