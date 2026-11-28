@@ -1,0 +1,31 @@
+.installer {
+  max-width: 46rem;
+  margin: 2rem auto;
+  padding: 0 1rem 2rem;
+  font-size: 1rem;
+}
+.installer h1 { line-height: 1.2; }
+.installer fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.installer legend { margin-bottom: 1rem; font-weight: 700; }
+.installer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.installer label { min-width: 0; display: grid; gap: .3rem; }
+.installer input {
+  width: 100%;
+  padding: .55rem;
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  background: var(--bg);
+}
+.installer details {
+  border-block: 1px solid var(--line);
+  padding-block: .75rem;
+}
+.installer details label { margin-top: 1rem; }
+.installer summary { cursor: pointer; }
+.installer p { margin: .75rem 0; }
+.installer progress { width: 100%; margin-top: 1rem; accent-color: var(--accent); }
+.installer #flash-status:empty { display: none; }
+.installer #flash-status[data-error] { color: var(--bad); }
+@media (max-width: 35rem) {
+  .installer-grid { grid-template-columns: 1fr; }
+}

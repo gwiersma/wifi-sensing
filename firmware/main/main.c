@@ -1,22 +1,22 @@
 /*
  * WiFi Sensing node
  *
- * Elke node:
- *   1. verbindt als station met het access point,
- *   2. broadcast periodiek een ESP-NOW "sensing frame" (OFDM 6 Mbps),
- *   3. meet Channel State Information (CSI) op de sensing frames van de
- *      andere nodes (en optioneel op ping-antwoorden van de router),
- *   4. stuurt elke CSI-meting als UDP-pakket naar de wifisense server.
+ * Every node:
+ *   1. joins the access point as a station,
+ *   2. periodically broadcasts an ESP-NOW "sensing frame" (OFDM 6 Mbps),
+ *   3. measures Channel State Information (CSI) on the sensing frames of the
+ *      other nodes (and optionally on ping replies from the router),
+ *   4. sends every CSI measurement as a UDP packet to the wifisense server.
  *
- * Met N nodes ontstaan zo N*(N-1) links door de kamer; de server gebruikt die
- * om personen te lokaliseren (radio tomografie) en hun houding te schatten.
+ * N nodes give N*(N-1) links across the room; the server uses them to
+ * locate people (radio tomographic imaging) and estimate their posture.
  *
- * Pakketformaat (little endian), zie server/wifisense/protocol.py:
+ * Packet format (little endian), see server/wifisense/protocol.py:
  *   char     magic[4]   "WSC1"
  *   uint8    version    1
- *   uint8    flags      bit0 = frame van het access point
- *   uint8    rx_mac[6]  deze node
- *   uint8    tx_mac[6]  zender van het gemeten frame
+ *   uint8    flags      bit0 = frame from the access point
+ *   uint8    rx_mac[6]  this node
+ *   uint8    tx_mac[6]  transmitter of the measured frame
  *   int8     rssi
  *   int8     noise_floor
  *   uint8    channel
@@ -38,6 +38,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_now.h"
+#include "esp_partition.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
@@ -186,7 +187,7 @@ static void csi_cb(void *ctx, wifi_csi_info_t *info)
 static void csi_init(void)
 {
 #if CONFIG_SOC_WIFI_HE_SUPPORT
-    /* ESP32-C5/C6 (WiFi 6) gebruiken een andere CSI-configuratie */
+    /* ESP32-C5/C6 (WiFi 6) use a different CSI configuration */
     wifi_csi_config_t cfg = {
         .enable = true,
         .acquire_csi_legacy = true,
@@ -240,15 +241,15 @@ static void espnow_init(void)
     ESP_ERROR_CHECK(esp_now_register_recv_cb(espnow_recv_cb));
 
     esp_now_peer_info_t peer = {
-        .channel = 0, /* = huidig kanaal (dat van het AP) */
+        .channel = 0, /* = current channel (the AP's) */
         .ifidx = WIFI_IF_STA,
         .encrypt = false,
     };
     memcpy(peer.peer_addr, BROADCAST, 6);
     ESP_ERROR_CHECK(esp_now_add_peer(&peer));
 
-    /* CSI wordt alleen gemeten op OFDM frames; de ESP-NOW default (1 Mbps
-     * 802.11b / DSSS) levert geen CSI op. */
+    /* CSI is only measured on OFDM frames; the ESP-NOW default (1 Mbps
+     * 802.11b / DSSS) yields no CSI. */
     esp_now_rate_config_t rate = {
         .phymode = WIFI_PHY_MODE_11G,
         .rate = WIFI_PHY_RATE_6M,
@@ -274,7 +275,7 @@ static void ping_gateway_start(void)
     esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip;
     if (!netif || esp_netif_get_ip_info(netif, &ip) != ESP_OK || ip.gw.addr == 0) {
-        ESP_LOGW(TAG, "geen gateway bekend, ping uitgeschakeld");
+        ESP_LOGW(TAG, "no gateway known, ping disabled");
         return;
     }
 
@@ -290,12 +291,47 @@ static void ping_gateway_start(void)
     esp_ping_handle_t ping;
     if (esp_ping_new_session(&cfg, &cbs, &ping) == ESP_OK) {
         esp_ping_start(ping);
-        ESP_LOGI(TAG, "ping naar gateway " IPSTR " gestart", IP2STR(&ip.gw));
+        ESP_LOGI(TAG, "pinging gateway " IPSTR, IP2STR(&ip.gw));
     }
 }
 #endif
 
 /* ------------------------------------------------------------------- WiFi */
+
+/* USB installer record. Keep the field sizes in sync with flash.js. */
+typedef struct {
+    char magic[4];
+    char ssid[33];
+    char password[64];
+    char host[254];
+    char bssid[18];
+    uint8_t port[2];
+} ws_settings_t;
+
+_Static_assert(sizeof(ws_settings_t) == 375, "Unexpected installer record layout");
+static ws_settings_t s_settings = {
+    .ssid = CONFIG_WS_WIFI_SSID,
+    .password = CONFIG_WS_WIFI_PASSWORD,
+    .host = CONFIG_WS_SERVER_HOST,
+    .bssid = CONFIG_WS_WIFI_BSSID,
+    .port = {CONFIG_WS_SERVER_PORT & 0xff, CONFIG_WS_SERVER_PORT >> 8},
+};
+
+static void load_installer_settings(void)
+{
+    const esp_partition_t *partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, 0x40, "ws_config");
+    ws_settings_t cfg;
+    if (!partition || esp_partition_read(partition, 0, &cfg, sizeof(cfg)) != ESP_OK ||
+        memcmp(cfg.magic, "WSCF", sizeof(cfg.magic)) != 0 ||
+        !cfg.ssid[0] || !cfg.host[0] || !(cfg.port[0] || cfg.port[1]) ||
+        !memchr(cfg.ssid, 0, sizeof(cfg.ssid)) || !memchr(cfg.password, 0, sizeof(cfg.password)) ||
+        !memchr(cfg.host, 0, sizeof(cfg.host)) || !memchr(cfg.bssid, 0, sizeof(cfg.bssid))) {
+        return;
+    }
+    s_settings = cfg;
+    ESP_LOGI(TAG, "loaded USB installer settings");
+}
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -303,7 +339,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(s_events, CONNECTED_BIT);
-        ESP_LOGW(TAG, "verbinding verbroken, opnieuw verbinden...");
+        ESP_LOGW(TAG, "disconnected, reconnecting...");
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
         wifi_event_sta_connected_t *ev = data;
@@ -312,10 +348,10 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 #if CONFIG_WS_PING_GATEWAY
         peer_register(s_ap_bssid);
 #endif
-        ESP_LOGI(TAG, "verbonden met AP " MACSTR " op kanaal %d", MAC2STR(ev->bssid), ev->channel);
+        ESP_LOGI(TAG, "connected to AP " MACSTR " channel %d", MAC2STR(ev->bssid), ev->channel);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = data;
-        ESP_LOGI(TAG, "IP adres " IPSTR, IP2STR(&ev->ip_info.ip));
+        ESP_LOGI(TAG, "IP address " IPSTR, IP2STR(&ev->ip_info.ip));
         xEventGroupSetBits(s_events, CONNECTED_BIT);
     }
 }
@@ -332,17 +368,17 @@ static void wifi_init(void)
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL));
 
     wifi_config_t cfg = {0};
-    strlcpy((char *)cfg.sta.ssid, CONFIG_WS_WIFI_SSID, sizeof(cfg.sta.ssid));
-    strlcpy((char *)cfg.sta.password, CONFIG_WS_WIFI_PASSWORD, sizeof(cfg.sta.password));
-    cfg.sta.threshold.authmode = strlen(CONFIG_WS_WIFI_PASSWORD) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    memcpy(cfg.sta.ssid, s_settings.ssid, sizeof(cfg.sta.ssid));
+    strlcpy((char *)cfg.sta.password, s_settings.password, sizeof(cfg.sta.password));
+    cfg.sta.threshold.authmode = s_settings.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     cfg.sta.pmf_cfg.capable = true;
     unsigned int b[6];
-    if (sscanf(CONFIG_WS_WIFI_BSSID, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
+    if (sscanf(s_settings.bssid, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
         for (int i = 0; i < 6; i++) {
             cfg.sta.bssid[i] = (uint8_t)b[i];
         }
         cfg.sta.bssid_set = true;
-        ESP_LOGI(TAG, "vastgezet op AP %s", CONFIG_WS_WIFI_BSSID);
+        ESP_LOGI(TAG, "locked to AP %s", s_settings.bssid);
     }
 
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
@@ -350,9 +386,9 @@ static void wifi_init(void)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-    /* eenheid is 0.25 dBm; toegestaan bereik 8..84 */
+    /* unit is 0.25 dBm; allowed range 8..84 */
     ESP_ERROR_CHECK(esp_wifi_set_max_tx_power(CONFIG_WS_TX_POWER_DBM * 4 < 8 ? 8 : CONFIG_WS_TX_POWER_DBM * 4));
-    ESP_LOGI(TAG, "max zendvermogen %d dBm", CONFIG_WS_TX_POWER_DBM);
+    ESP_LOGI(TAG, "max TX power %d dBm", CONFIG_WS_TX_POWER_DBM);
     ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_STA, s_own_mac));
 }
 
@@ -362,13 +398,13 @@ static int resolve_server(struct sockaddr_in *addr)
 {
     memset(addr, 0, sizeof(*addr));
     addr->sin_family = AF_INET;
-    addr->sin_port = htons(CONFIG_WS_SERVER_PORT);
-    if (inet_pton(AF_INET, CONFIG_WS_SERVER_HOST, &addr->sin_addr) == 1) {
+    addr->sin_port = htons(s_settings.port[0] | (s_settings.port[1] << 8));
+    if (inet_pton(AF_INET, s_settings.host, &addr->sin_addr) == 1) {
         return 0;
     }
     struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM};
     struct addrinfo *res = NULL;
-    if (getaddrinfo(CONFIG_WS_SERVER_HOST, NULL, &hints, &res) != 0 || !res) {
+    if (getaddrinfo(s_settings.host, NULL, &hints, &res) != 0 || !res) {
         return -1;
     }
     addr->sin_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
@@ -382,14 +418,14 @@ static void sender_task(void *arg)
 
     struct sockaddr_in dest;
     while (resolve_server(&dest) != 0) {
-        ESP_LOGW(TAG, "kan server '%s' niet resolven, opnieuw over 5s", CONFIG_WS_SERVER_HOST);
+        ESP_LOGW(TAG, "cannot resolve server '%s', retrying in 5s", s_settings.host);
         vTaskDelay(pdMS_TO_TICKS(5000));
     }
 
     int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     int yes = 1;
     setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
-    ESP_LOGI(TAG, "CSI stream naar %s:%d", CONFIG_WS_SERVER_HOST, CONFIG_WS_SERVER_PORT);
+    ESP_LOGI(TAG, "CSI stream to %s:%u", s_settings.host, (unsigned)ntohs(dest.sin_port));
 
     ws_pkt_t pkt;
     uint32_t sent = 0;
@@ -407,7 +443,7 @@ static void sender_task(void *arg)
             for (int i = 0; i < WS_MAX_PEERS; i++) {
                 peers += s_peers[i].used;
             }
-            ESP_LOGI(TAG, "%lu pakketten/10s verstuurd, %d zenders gezien, %lu gedropt",
+            ESP_LOGI(TAG, "%lu packets/10s sent, %d senders seen, %lu dropped",
                      (unsigned long)sent, peers, (unsigned long)s_dropped);
             sent = 0;
             last_log = now;
@@ -425,6 +461,7 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+    load_installer_settings();
 
     s_events = xEventGroupCreate();
     s_queue = xQueueCreate(WS_QUEUE_LEN, sizeof(ws_pkt_t));
