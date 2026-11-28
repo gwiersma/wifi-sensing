@@ -181,6 +181,12 @@ actions:
       retain: true
 ```
 
+### Home Assistant blueprints
+
+- **Room lights** turns lights on with room presence and off after a vacancy delay. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Froom_lights.yaml)
+- **Zone scene** activates a scene when someone enters the chosen zone. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Fzone_scene.yaml)
+- **Away and recalibration** sends the household state to WiFi Sensing and can run your away and return actions. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Faway_calibration.yaml)
+
 ## Privacy: don't monitor your neighbours
 
 WiFi goes through walls, so the system is built to stay inside your home.
