@@ -109,6 +109,8 @@ button, select, input { font: inherit; color: inherit; }
 .private-zone-rect { stroke: var(--muted); }
 .plan-heat, .zone-suggestion, .zone-preview { pointer-events: none; }
 .zone-suggestion { fill: none; stroke: var(--low); stroke-width: 3; stroke-dasharray: 5 5; }
+.activity-zone-movable { fill: color-mix(in srgb, var(--low) 12%, transparent); cursor: grab; pointer-events: all; touch-action: none; }
+.activity-zone-dragging { cursor: grabbing; stroke-width: 4; }
 .zone-preview { fill: color-mix(in srgb, var(--accent) 15%, transparent); stroke: var(--accent); stroke-width: 3; }
 .zone-preview.private-zone-preview { fill: url(#privacy-hatch); stroke: var(--muted); }
 .layout-editing .room-rect, .layout-editing .room .room-name, .layout-editing .room-sub { cursor: move; }
