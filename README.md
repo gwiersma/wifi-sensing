@@ -189,6 +189,12 @@ Devices appear under *Settings → Devices & services → MQTT*:
 | **WiFi Sensing** (house) | Someone home · People total · people per posture · per floor *occupied* and *people* · *Calibrate all rooms* button |
 | **WiFi Sensing ‹room›** (area = room) | Presence · Motion · People count · Postures (attribute `persons` with position and posture) · people per posture · per zone *occupied* and *people* · *Calibrate empty room* button |
 
+The room devices also show diagnostics for their placed nodes. Packet rate
+sums the active links involving each node, and RSSI is the median of the most
+recent readings on those links. A shared node appears on its first configured
+room device. The house device lists offline node IDs in the **Nodes offline**
+sensor's attributes.
+
 ## Privacy: don't monitor your neighbours
 
 WiFi goes through walls, so the system is built to stay inside your home.
