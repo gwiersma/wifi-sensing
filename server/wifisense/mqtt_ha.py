@@ -173,6 +173,22 @@ class HomeAssistantMqtt:
             self._entity("sensor", f"{k}_zone_{zs}_count", dev, {
                 "name": self.T("zone_people", zone=z.name), "state_topic": st, "state_class": "measurement",
                 "value_template": f"{{{{ value_json.zones['{z.name}'].count }}}}"})
+            if z.bed:
+                sl = f"value_json.zones['{z.name}'].sleep"
+                self._entity("binary_sensor", f"{k}_zone_{zs}_in_bed", dev, {
+                    "name": self.T("in_bed", zone=z.name), "device_class": "occupancy", "state_topic": st,
+                    "icon": "mdi:bed", "value_template": f"{{{{ 'ON' if {sl}.in_bed else 'OFF' }}}}"})
+                self._entity("sensor", f"{k}_zone_{zs}_restlessness", dev, {
+                    "name": self.T("restlessness", zone=z.name), "state_topic": st, "state_class": "measurement",
+                    "unit_of_measurement": "%", "icon": "mdi:sleep",
+                    "value_template": f"{{{{ {sl}.restlessness }}}}"})
+                self._entity("sensor", f"{k}_zone_{zs}_breathing", dev, {
+                    "name": self.T("bed_breathing", zone=z.name), "state_topic": st, "state_class": "measurement",
+                    "unit_of_measurement": "breaths/min", "icon": "mdi:lungs",
+                    "value_template": f"{{{{ {sl}.breathing_bpm }}}}"})
+                self._entity("sensor", f"{k}_zone_{zs}_out_of_bed", dev, {
+                    "name": self.T("out_of_bed", zone=z.name), "state_topic": st, "state_class": "measurement",
+                    "icon": "mdi:exit-run", "value_template": f"{{{{ {sl}.out_of_bed_count }}}}"})
         self._entity("button", f"{k}_calibrate", dev, {
             "name": self.T("calibrate_room"), "icon": "mdi:tune", "entity_category": "config",
             "command_topic": f"{self.base}/room/{room.id}/cmd/calibrate", "payload_press": "30"})
@@ -242,7 +258,9 @@ class HomeAssistantMqtt:
                 "possible_fall": r.get("possible_fall", False), "fall": r.get("fall"),
                 "floor": r["floor"], "postures": r["posture_counts"],
                 "persons": [{k: p[k] for k in ("id", "x", "y", "posture", "confidence")} for p in r["persons"]],
-                "zones": {z["name"]: {"count": z["count"], "occupied": z["occupied"]} for z in r["zones"]},
+                "zones": {z["name"]: {"count": z["count"], "occupied": z["occupied"],
+                                      **({"sleep": z["sleep"]} if z.get("sleep") else {})}
+                          for z in r["zones"]},
             }
             payload.update(heart_rate_bpm=r.get("heart_rate_bpm"), heart_rate_source=r.get("heart_rate_source"),
                            radar_breathing_bpm=(r.get("radar") or {}).get("breathing_bpm"))

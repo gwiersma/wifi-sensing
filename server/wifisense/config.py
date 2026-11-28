@@ -37,9 +37,15 @@ class Zone(BaseModel):
     width: float
     depth: float
     allow_lying: bool = False   # couch/bed: lying down here never counts as a fall
+    bed: bool = False           # sleep monitoring for this zone (implies allow_lying)
 
-    def contains(self, x: float, y: float) -> bool:
-        return self.x <= x <= self.x + self.width and self.y <= y <= self.y + self.depth
+    @property
+    def lying_ok(self) -> bool:
+        return self.allow_lying or self.bed
+
+    def contains(self, x: float, y: float, margin: float = 0.0) -> bool:
+        return (self.x - margin <= x <= self.x + self.width + margin
+                and self.y - margin <= y <= self.y + self.depth + margin)
 
 
 class Area(BaseModel):
