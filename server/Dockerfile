@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # iw/iproute2: om een WiFi-interface in monitor mode te zetten
 RUN apt-get update \
