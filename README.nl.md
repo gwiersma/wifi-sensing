@@ -209,6 +209,13 @@ calibration at most once per `calibration.auto_interval_h` hours (default 24).
 It discards the new samples if presence returns or a ruimte loses coverage.
 Each ruimte device reports its last successful calibration time.
 
+Zonder away-signaal kalibreert elke ruimte zichzelf ook: na
+`calibration.room_auto_after_s` seconden (standaard 1800) zonder aanwezigheid,
+gevolgde persoon, ademhaling of beweging op een van de links neemt de ruimte de
+laatste ~30 s rustige metingen als nieuwe basislijn, hooguit eens per
+`calibration.room_auto_interval_h` uur (standaard 6). Het meten stopt hiervoor
+niet. Zet `room_auto_after_s: 0` om dit uit te zetten.
+
 ```yaml
 alias: Report household away state to WiFi Sensing
 triggers:
