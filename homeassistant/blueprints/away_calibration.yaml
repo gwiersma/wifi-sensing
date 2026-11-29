@@ -1,0 +1,96 @@
+blueprint:
+  name: WiFi Sensing away mode and recalibration
+  description: >-
+    When the household is away, run your away actions and send "on" to the
+    WiFi Sensing away command so the server recalibrates the empty rooms
+    (after calibration.auto_after_s of vacancy, at most once per
+    calibration.auto_interval_h). Sends "off" and runs your return actions when
+    someone comes back. Use a source independent of WiFi Sensing (person group,
+    zone.home or an alarm panel), so a missed person never triggers a
+    calibration of an occupied house.
+  domain: automation
+  source_url: https://github.com/gwiersma/wifi-sensing/blob/main/homeassistant/blueprints/away_calibration.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    household:
+      name: Household presence or alarm
+      description: A person, a group of persons, zone.home or an alarm panel.
+      selector:
+        entity:
+          filter:
+            - domain: [person, group, zone, binary_sensor, alarm_control_panel]
+    away_state:
+      name: State that means everyone is away
+      description: >-
+        not_home for a person or group, 0 for zone.home, off for a binary
+        sensor, armed_away for an alarm panel.
+      default: not_home
+      selector:
+        text:
+    sensing_presence:
+      name: WiFi Sensing "Someone home" sensor
+      description: >-
+        The house device's presence sensor. Used only to resend the away state
+        when the WiFi Sensing server comes back online.
+      selector:
+        entity:
+          filter:
+            - integration: mqtt
+              domain: binary_sensor
+              device_class: occupancy
+              device:
+                manufacturer: wifisense
+    topic:
+      name: WiFi Sensing away command topic
+      description: <base_topic>/cmd/away (base_topic is "wifisense" by default).
+      default: wifisense/cmd/away
+      selector:
+        text:
+    away_actions:
+      name: Away actions
+      description: For example arm the alarm or switch the climate to eco.
+      default: []
+      selector:
+        action:
+    home_actions:
+      name: Return actions
+      default: []
+      selector:
+        action:
+
+variables:
+  household_entity: !input household
+  configured_away_state: !input away_state
+  current: "{{ states(household_entity) }}"
+  known: "{{ current not in ['unknown', 'unavailable'] }}"
+  away: "{{ known and current == (configured_away_state | string) }}"
+triggers:
+  - trigger: state
+    entity_id: !input household
+    to: null
+    id: household
+  - trigger: homeassistant
+    event: start
+  - trigger: state
+    entity_id: !input sensing_presence
+    from: ["unknown", "unavailable"]
+    to: ["on", "off"]
+actions:
+  - condition: template
+    value_template: "{{ known }}"
+  - action: mqtt.publish
+    data:
+      topic: !input topic
+      payload: "{{ 'on' if away else 'off' }}"
+      retain: true
+  - condition: trigger
+    id: household
+  - variables:
+      was_away: "{{ trigger.from_state is not none and trigger.from_state.state == (configured_away_state | string) }}"
+  - choose:
+      - conditions: "{{ away and not was_away }}"
+        sequence: !input away_actions
+      - conditions: "{{ was_away and not away }}"
+        sequence: !input home_actions
+mode: restart
