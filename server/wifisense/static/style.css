@@ -420,3 +420,25 @@ th { color: var(--muted); font-weight: 500; }
   .card { padding: 12px; }
   .conf { width: 36px; }
 }
+
+/* floor-mode nodes (#60): diamonds instead of dots, dashed links */
+.fn-dot { stroke: var(--panel); stroke-width: 2.5; }
+.fn-dot.low { fill: var(--low); } .fn-dot.high { fill: var(--high); } .fn-dot.mid { fill: var(--muted); }
+.fn-dot.offline { fill: var(--bad); }
+.floor-nodes .n-label { font-weight: 600; }
+.floor-nodes.editing .fn-dot { cursor: grab; stroke: var(--ink); stroke-width: 1.5; }
+.floor-nodes:not(.editing), .floor-node-mark text { pointer-events: none; }
+.floor-link { stroke-dasharray: 10 7; }
+.legend .node.floor { background: var(--high); border-radius: 2px; transform: rotate(45deg) scale(.85); }
+.node-hint {
+  margin: 0 0 8px; padding: 5px 8px; border-left: 3px solid var(--warn); border-radius: 4px;
+  background: color-mix(in srgb, var(--warn) 12%, var(--panel)); color: var(--ink); font-size: 12px;
+}
+.node-hint span { display: block; }
+.node-hint[hidden] { display: none; }
+#floor-node-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.n-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+
+/* Room labels step aside for people (placeRoomLabels in map-view.js). */
+.room-label { transition: transform .35s ease; }
+@media (prefers-reduced-motion: reduce) { .room-label { transition: none; } }

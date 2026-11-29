@@ -75,6 +75,8 @@ const mapView = {
   gesture: null,
   frame: null,
   viewBox: "",
+  labelK: 1,              // SVG units per CSS pixel for constant-size labels
+  labelSlots: new Map(),  // room ID → the room label slot in use
   onChange: null,
 };
 
@@ -103,7 +105,8 @@ function applyMapView() {
   mapView.viewBox = box;
   plan.setAttribute("viewBox", box);
   // Labels keep a constant screen size: scale them by SVG units per CSS pixel.
-  plan.style.setProperty("--label-k", clamp(r.width / mapView.width, 0.3, 10).toFixed(3));
+  mapView.labelK = Number(clamp(r.width / mapView.width, 0.3, 10).toFixed(3));
+  plan.style.setProperty("--label-k", mapView.labelK);
   mapView.onChange?.();
 }
 
@@ -157,7 +160,7 @@ function panMap(dx, dy) {
 }
 
 // ---------------------------------------------------------------- gestures
-const mapEditing = () => roomEd.active || !!ui.editing || !!planEd.mode;
+const mapEditing = () => roomEd.active || !!ui.editing || !!planEd.mode || floorNodeEditing();
 
 function capture(id) {
   try { plan.setPointerCapture(id); } catch { /* The pointer is already gone. */ }
@@ -271,4 +274,76 @@ function initMapView() {
     else if (b.id === "map-zoom-out") zoomMap(1 / 1.4);
     else if (b.id === "map-fit") fitMap();
   });
+}
+
+// ------------------------------------------------------------- room labels
+// A room label (icon, count badge, name) sits in the middle of the room's largest
+// box. When a person, their skeleton or their label would cover it, it moves to the
+// top or bottom edge or a corner instead, so map labels do not overlap.
+const LABEL_SLOTS = ["centre", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"];
+const WALL_INSET = 8;      // SVG units: half a wall plus a little air
+const LABEL_MARGIN = 6;    // CSS pixels between a label and a wall or a person
+const CENTRE_RETURN = 14;  // extra CSS pixels of room before a label returns to the centre
+
+const overlapArea = (a, b) =>
+  Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+const growBox = (b, d) => ({ x0: b.x0 - d, y0: b.y0 - d, x1: b.x1 + d, y1: b.y1 + d });
+
+// Label extent around its anchor in CSS pixels (see roomLabel() in app.js).
+function roomLabelExtent(el) {
+  const name = el.querySelector(".room-name");
+  let width = 0;
+  try { width = name?.getComputedTextLength() ?? 0; } catch { /* Not rendered yet. */ }
+  if (!width) width = (name?.textContent.length ?? 0) * 7.5;
+  const half = Math.max(16, width / 2 + 3);
+  const badge = el.querySelector(".count-badge") ? 26 : 16;
+  return { left: half, right: Math.max(half, badge), top: 32, bottom: 23 };
+}
+
+// Candidate anchors in floor SVG units, centre first.
+function roomLabelSlots(el, origin, k) {
+  const [bx, by, bw, bh] = el.dataset.labelBox.split(" ").map(Number);
+  const x0 = origin.x * S + bx, y0 = origin.y * S + by;
+  const e = roomLabelExtent(el);
+  const m = LABEL_MARGIN * k;
+  const left = x0 + WALL_INSET + m + e.left * k, right = x0 + bw - WALL_INSET - m - e.right * k;
+  const top = y0 + WALL_INSET + m + e.top * k, bottom = y0 + bh - WALL_INSET - m - e.bottom * k;
+  const cx = x0 + bw / 2, cy = y0 + bh / 2;
+  const at = {
+    centre: [cx, cy], top: [cx, top], bottom: [cx, bottom], "top-left": [left, top],
+    "top-right": [right, top], "bottom-left": [left, bottom], "bottom-right": [right, bottom],
+  };
+  const fits = left <= right && top <= bottom;
+  return LABEL_SLOTS.filter((slot) => slot === "centre" || fits).map((slot) => {
+    const [x, y] = at[slot];
+    return { slot, x, y, box: { x0: x - e.left * k, y0: y - e.top * k, x1: x + e.right * k, y1: y + e.bottom * k } };
+  });
+}
+
+function placeRoomLabels() {
+  if (typeof skeletons === "undefined") return;
+  const k = mapView.labelK;
+  const people = skeletons.boxes(k);
+  const seen = new Set();
+  for (const el of plan.querySelectorAll(".room-label[data-label-room]")) {
+    const id = el.dataset.labelRoom;
+    const origin = skeletons.origins.get(id);
+    if (!origin) continue;
+    seen.add(id);
+    const slots = roomLabelSlots(el, origin, k);
+    const cost = (s, pad) => people.reduce((sum, p) => sum + overlapArea(growBox(s.box, pad), p), 0);
+    const current = slots.find((s) => s.slot === mapView.labelSlots.get(id)) ?? slots[0];
+    let best = current;
+    // Hysteresis: return to the centre only with some room to spare.
+    if (current !== slots[0] && !cost(slots[0], CENTRE_RETURN * k)) best = slots[0];
+    else if (cost(current, LABEL_MARGIN * k)) {
+      best = slots.reduce((a, b) => (cost(b, LABEL_MARGIN * k) < cost(a, LABEL_MARGIN * k) ? b : a));
+    }
+    mapView.labelSlots.set(id, best.slot);
+    el.dataset.labelSlot = best.slot;
+    // A CSS transform replaces the markup's transform attribute and can be animated.
+    const transform = `translate(${(best.x - origin.x * S).toFixed(1)}px, ${(best.y - origin.y * S).toFixed(1)}px)`;
+    if (el.style.transform !== transform) el.style.transform = transform;
+  }
+  for (const id of mapView.labelSlots.keys()) if (!seen.has(id)) mapView.labelSlots.delete(id);
 }

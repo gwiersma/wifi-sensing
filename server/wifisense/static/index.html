@@ -53,6 +53,7 @@
       <button type="button" id="new-room" class="small ghost" aria-expanded="false" hidden data-i18n="addRoom"></button>
       <button type="button" id="draw-room" class="small ghost" aria-pressed="false" hidden></button>
       <button type="button" id="new-zone" class="small ghost" aria-pressed="false" hidden data-i18n="addZone"></button>
+      <button type="button" id="floor-nodes" class="small ghost" aria-pressed="false" aria-controls="floor-node-editor" hidden></button>
       </div>
     </div>
     <form id="create-room" class="room-form create-room" hidden>
@@ -66,6 +67,7 @@
     <form id="draw-room-form" class="room-form create-room" hidden></form>
     <p class="hint" data-i18n="drawHint"></p>
     <p id="empty-floor" class="hint" hidden></p>
+    <p id="floor-node-hint" class="hint node-hint" role="status" hidden></p>
     <p id="room-edit-status" class="hint" role="status" hidden></p>
     <p id="activity-status" class="hint error" role="status" hidden></p>
     <div class="map">
@@ -113,11 +115,13 @@
     <div class="legend">
       <span><i class="node low"></i><span data-i18n="lowNode"></span></span>
       <span><i class="node high"></i><span data-i18n="highNode"></span></span>
+      <span><i class="node floor"></i><span data-i18n="floorNode"></span></span>
       <span class="legend-note" data-i18n="skeletonHint"></span>
     </div>
   </section>
 
   <aside class="side">
+    <section class="card" id="floor-node-editor" hidden></section>
     <section class="card" id="room-card"></section>
     <section class="card" id="room-editor" hidden>
       <div id="room-details-panel"></div>
@@ -182,6 +186,7 @@
 <script src="/static/skeleton.js"></script>
 <script src="/static/room-editor.js"></script>
 <script src="/static/map-view.js"></script>
+<script src="/static/floor-nodes.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
