@@ -116,6 +116,7 @@ function render() {
   refreshActivity();
   renderPlan(st);
   skeletons.sync(st.rooms);
+  map3d.sync(st);
   placeRoomLabels();
   renderRoomCard();
   renderSheet();

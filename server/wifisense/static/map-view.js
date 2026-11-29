@@ -41,8 +41,8 @@ function roomColorIndex(rooms, id) {
 }
 
 // Merge axis-aligned wall segments (SVG units) so walls that two rooms share
-// are drawn once, as one continuous stroke.
-function mergeWalls(segments) {
+// are drawn once, as one continuous stroke. Returns merged [x0, y0, x1, y1] segments.
+function mergeWallSegments(segments) {
   const lines = new Map();
   for (const [x0, y0, x1, y1] of segments) {
     const horizontal = Math.abs(y0 - y1) < 1e-6;
@@ -51,19 +51,24 @@ function mergeWalls(segments) {
     if (!lines.has(key)) lines.set(key, []);
     lines.get(key).push(span);
   }
-  let d = "";
+  const merged = [];
   for (const [key, spans] of lines) {
     const c = Number(key.slice(1));
     spans.sort((p, q) => p[0] - q[0]);
     let [a, b] = spans[0];
-    const emit = () => { d += key[0] === "h" ? `M${a} ${c}H${b}` : `M${c} ${a}V${b}`; };
+    const emit = () => { merged.push(key[0] === "h" ? [a, c, b, c] : [c, a, c, b]); };
     for (const [s, e] of spans.slice(1)) {
       if (s <= b + 0.5) b = Math.max(b, e);
       else { emit(); [a, b] = [s, e]; }
     }
     emit();
   }
-  return d;
+  return merged;
+}
+
+function mergeWalls(segments) {
+  return mergeWallSegments(segments).map(([x0, y0, x1, y1]) =>
+    y0 === y1 ? `M${x0} ${y0}H${x1}` : `M${x0} ${y0}V${y1}`).join("");
 }
 
 // ------------------------------------------------------------------ camera
@@ -270,7 +275,8 @@ function initMapView() {
   $("#map-controls").addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b || roomEd.drag || ui.drag) return;
-    if (b.id === "map-zoom-in") zoomMap(1.4);
+    if (map3d.active) map3d.control(b.id);
+    else if (b.id === "map-zoom-in") zoomMap(1.4);
     else if (b.id === "map-zoom-out") zoomMap(1 / 1.4);
     else if (b.id === "map-fit") fitMap();
   });
