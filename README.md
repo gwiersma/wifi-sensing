@@ -440,6 +440,19 @@ Simulation results for one room with 6 nodes
   - *times out of bed* (resets at 18:00).
 
   For comfort and automations (e.g. night lights), **not a medical device**.
+- **Adult / child / pet** per tracked person (`body_class`). The body's height decides:
+  - adults reach links at ≥ 1.35 m while walking;
+  - children (~1.0–1.4 m) reach the middle band but barely the high band;
+  - pets (0.25–0.6 m) only ever the lowest band.
+
+  Adult vs. child is decided while the person moves (a standing child looks like a sitting adult), and a track that once looked human never becomes a pet. Pets are shown on the map but **don't count as people** for presence. HA gets *Adults*, *Children* and *Pets* per room.
+
+  In simulation (`evaluate_kinds`):
+  - adults 100 %, children 95 %, pets 100 % correct once decided (15–46 % stay *unknown* for a while);
+  - a pet alone still makes a room look occupied about 17 % of the time;
+  - cat vs. dog is not distinguished.
+
+  Real-world accuracy is unverified. Nodes at three heights help children.
 - Real homes differ from simulation. Please share results from the test plan.
 
 ## Using a Linux WiFi adapter
