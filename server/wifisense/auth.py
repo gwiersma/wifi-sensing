@@ -29,7 +29,6 @@ from joserfc import jwt
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet, OctKey
 from joserfc.jwt import JWTClaimsRegistry
-from starlette._utils import get_route_path
 
 from .config import Auth
 
@@ -293,6 +292,25 @@ class OidcClient:
 
 
 # ---------------------------------------------------------------------- manager
+def get_route_path(scope: dict) -> str:
+    """The request path without the ASGI root_path (mount or ingress prefix).
+
+    Same rules Starlette's router uses to match routes, so role checks always
+    apply to the route that will actually handle the request. Kept here instead
+    of importing Starlette's private helper. root_path comes from the server or
+    mount configuration, never from client headers.
+    """
+    path = scope["path"]
+    root_path = scope.get("root_path", "") or ""
+    if not root_path or not path.startswith(root_path):
+        return path
+    if path == root_path:
+        return ""
+    if path[len(root_path)] == "/":
+        return path[len(root_path):]
+    return path
+
+
 class AuthManager:
     """Holds the auth configuration, the signing keys and the OIDC client."""
 

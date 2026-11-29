@@ -676,3 +676,13 @@ def test_mode_none_is_unchanged(tmp_path):
     with client.websocket_connect("/ws") as ws:
         ws.send_text("ping")
     assert not (tmp_path / "session_secret").exists()
+
+
+def test_route_path_strips_only_a_real_prefix():
+    from wifisense.auth import get_route_path
+    assert get_route_path({"path": "/api/state"}) == "/api/state"
+    assert get_route_path({"path": "/ingress/x/api/state", "root_path": "/ingress/x"}) == "/api/state"
+    assert get_route_path({"path": "/ingress/x", "root_path": "/ingress/x"}) == ""
+    # a path that merely starts with the same characters is not under the prefix
+    assert get_route_path({"path": "/ingress/xyz/api/state", "root_path": "/ingress/x"}) == "/ingress/xyz/api/state"
+    assert get_route_path({"path": "/other/api/state", "root_path": "/ingress/x"}) == "/other/api/state"
