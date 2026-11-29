@@ -68,7 +68,7 @@ rooms:
       - {id: bed-low-2,  mac: "aa:bb:cc:00:01:03", x: 4.0, y: 3.5, z: 0.5}
       - {id: bed-high-2, mac: "aa:bb:cc:00:01:04", x: 0.0, y: 3.5, z: 1.7}
     zones:
-      - {name: Bed, x: 1.0, y: 1.0, width: 2.0, depth: 1.6, allow_lying: true}
+      - {name: Bed, x: 1.0, y: 1.0, width: 2.0, depth: 1.6, bed: true}   # sleep monitoring; implies allow_lying
 
 sources:
   udp:

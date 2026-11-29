@@ -256,6 +256,13 @@ Simulation results for one room with 6 nodes
   a one-shot MQTT event (`<base>/room/<id>/event`) and a reset button. This is
   an **assistive signal, not a certified fall alarm**. Check it with the test
   plan before relying on it.
+- **Sleep monitoring** per zone marked `bed: true`:
+  - *in bed*, which turns on after 20 s lying or sitting in the zone, and stays on while a still sleeper only shows up as breathing;
+  - *restlessness* (0–100);
+  - *breathing rate*;
+  - *times out of bed* (resets at 18:00).
+
+  For comfort and automations (e.g. night lights), **not a medical device**.
 - Real homes differ from simulation. Please share results from the test plan.
 
 ## Using a Linux WiFi adapter

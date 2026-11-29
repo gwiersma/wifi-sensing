@@ -15,6 +15,9 @@ import numpy as np
 from .config import Area, Config, Floor, FloorPlan, Node, Room
 from .activity import ActivityMap
 from .breathing import estimate, link_series
+from .sleep import BedState, update as sleep_update
+
+BED_MARGIN = 0.6   # m around a bed zone that still counts as in bed
 from .i18n import t as tr
 from .link import Baseline, Link, LinkFeatures, LinkScore
 from .posture import POSTURES, PostureFeatures, PostureModel, features_dict
@@ -57,6 +60,10 @@ class Track:
     @property
     def speed(self) -> float:
         return float(np.hypot(self.vx, self.vy))
+
+    @property
+    def motion(self) -> float:
+        return self.pf.motion if self.pf is not None else 0.0
 
     @property
     def quality(self) -> float:
@@ -171,6 +178,9 @@ class RoomRuntime:
         self.fall_events = 0
         self.fall_info: dict | None = None
         self.fall_candidates: list[dict] = []
+        self.beds: dict[str, BedState] = {}
+        self._bed_t: float | None = None
+        self.wall_clock = time.time        # overridable in tests
         self._last_t: float | None = None
 
     @property
@@ -221,6 +231,8 @@ class RoomRuntime:
             self._update_breathing(now, links, pos)
         if not calibrating and self.cfg.detection.fall_detection:
             self._update_falls(now)
+        if not calibrating:
+            self._update_beds(now)
 
         room_scores = [scores[k].total for k in self.keys]
         strong = sum(1 for s in room_scores if s > 3.0)
@@ -305,7 +317,7 @@ class RoomRuntime:
 
         # 1. new candidates from tracks that just dropped to the floor
         for t in self.tracks:
-            if any(z.allow_lying and z.contains(t.x, t.y) for z in self.room.zones):
+            if any(z.lying_ok and z.contains(t.x, t.y) for z in self.room.zones):
                 continue
             if any(near(c, t) for c in self.fall_candidates):
                 continue
@@ -347,6 +359,19 @@ class RoomRuntime:
         self.fall_candidates = []
         for t in self.tracks:
             t.fall_state = None
+
+    # ---------------------------------------------------------------- sleep
+    def _update_beds(self, now: float) -> None:
+        dt = 0.0 if self._bed_t is None else min(now - self._bed_t, 2.0)
+        self._bed_t = now
+        wall = self.wall_clock()
+        for z in self.room.zones:
+            if not z.bed:
+                continue
+            state = self.beds.setdefault(z.name, BedState())
+            # lying people are localised less precisely (only low links reach them)
+            occupants = [t for t in self.tracks if z.contains(t.x, t.y, margin=BED_MARGIN)]
+            sleep_update(state, now, dt, wall, occupants, self.presence, self.breathing_bpm)
 
     # ------------------------------------------------------------ breathing
     def _update_breathing(self, now: float, links: dict, pos: dict) -> None:
@@ -472,8 +497,11 @@ class RoomRuntime:
         zones = []
         for z in r.zones:
             n = sum(1 for p in persons if z.contains(p["x"], p["y"]))
-            zones.append({"name": z.name, "x": z.x, "y": z.y, "width": z.width, "depth": z.depth,
-                          "count": n, "occupied": n > 0})
+            zone = {"name": z.name, "x": z.x, "y": z.y, "width": z.width, "depth": z.depth,
+                    "count": n, "occupied": n > 0, "allow_lying": z.lying_ok, "bed": z.bed}
+            if z.bed:
+                zone["sleep"] = self.beds.setdefault(z.name, BedState()).as_dict()
+            zones.append(zone)
         vmax = max(float(self.img.max()), self.cfg.detection.presence_threshold * 2)
         return {
             "id": r.id, "name": r.name, "floor": r.floor,
