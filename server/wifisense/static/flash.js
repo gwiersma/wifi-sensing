@@ -245,6 +245,34 @@ async function install(event) {
 
 init(translateStatus);
 
+// Offer the access points the server has heard, so mesh users can pin nodes to one BSSID.
+async function loadAccessPoints() {
+  try {
+    const response = await fetch("api/state");
+    if (!response.ok) return;
+    const aps = new Map();
+    for (const meta of Object.values((await response.json()).nodes_meta ?? {})) {
+      if (!meta.ap) continue;
+      const ap = aps.get(meta.ap) ?? { channels: new Set() };
+      if (meta.channel) ap.channels.add(meta.channel);
+      aps.set(meta.ap, ap);
+    }
+    if (!aps.size) return;
+    $("ap-buttons").replaceChildren(...[...aps].map(([bssid, ap]) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      const channels = [...ap.channels].sort((a, b) => a - b).join("/");
+      button.textContent = `${bssid}${channels ? ` (ch ${channels})` : ""}`;
+      button.addEventListener("click", () => { $("bssid").value = bssid; });
+      item.append(button);
+      return item;
+    }));
+    $("ap-list").hidden = false;
+  } catch { /* The installer also works without a reachable state API. */ }
+}
+loadAccessPoints();
+
 if (!window.isSecureContext) {
   showStatus("flash.insecure", true);
 } else if (!navigator.serial) {

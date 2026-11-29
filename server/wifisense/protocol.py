@@ -45,6 +45,7 @@ class Sample:
     rssi: float
     amplitude: np.ndarray  # Amplitude per subcarrier, or one value for RSSI-only sources
     from_ap: bool = False
+    channel: int | None = None   # Receiver's WiFi channel; None when the source does not know it
 
 
 @dataclass(slots=True)
@@ -65,6 +66,8 @@ class FeatureSample:
     channels: np.ndarray         # Breathing columns, indexed into the compact profile
     ages: np.ndarray             # Seconds before the end of the window
     breathing: np.ndarray       # Decimated profiles at those times
+    # WSF1 v2 headers carry no channel byte, so this stays None for parsed packets.
+    channel: int | None = None
 
 
 def parse_packet(data: bytes, t: float) -> Sample | FeatureSample | None:
@@ -72,7 +75,7 @@ def parse_packet(data: bytes, t: float) -> Sample | FeatureSample | None:
         return _parse_features(data, t)
     if len(data) < HEADER.size or data[:4] != MAGIC:
         return None
-    (_, version, flags, rx, tx, rssi, _noise, _chan, _res, _ts, _seq, csi_len) = HEADER.unpack_from(data)
+    (_, version, flags, rx, tx, rssi, _noise, chan, _res, _ts, _seq, csi_len) = HEADER.unpack_from(data)
     if version != VERSION or len(data) < HEADER.size + csi_len or csi_len < 2:
         return None
     raw = np.frombuffer(data, dtype=np.int8, count=csi_len - (csi_len % 2), offset=HEADER.size)
@@ -80,15 +83,17 @@ def parse_packet(data: bytes, t: float) -> Sample | FeatureSample | None:
     # The ESP32 provides [imag, real] for each subcarrier.
     amplitude = np.hypot(iq[:, 0], iq[:, 1])
     return Sample(tx=mac_str(tx), rx=mac_str(rx), t=t, rssi=float(rssi),
-                  amplitude=amplitude, from_ap=bool(flags & FLAG_FROM_AP))
+                  amplitude=amplitude, from_ap=bool(flags & FLAG_FROM_AP),
+                  channel=chan or None)
 
 
-def build_packet(tx: str, rx: str, rssi: int, csi: np.ndarray, seq: int = 0, flags: int = 0) -> bytes:
+def build_packet(tx: str, rx: str, rssi: int, csi: np.ndarray, seq: int = 0, flags: int = 0,
+                 channel: int = 6) -> bytes:
     """Build a firmware-format packet for tests and simulation."""
     txb = bytes(int(x, 16) for x in tx.split(":"))
     rxb = bytes(int(x, 16) for x in rx.split(":"))
     payload = np.asarray(csi, dtype=np.int8).tobytes()
-    hdr = HEADER.pack(MAGIC, VERSION, flags, rxb, txb, rssi, -95, 6, 0, 0, seq & 0xFFFF, len(payload))
+    hdr = HEADER.pack(MAGIC, VERSION, flags, rxb, txb, rssi, -95, channel, 0, 0, seq & 0xFFFF, len(payload))
     return hdr + payload
 
 
