@@ -103,3 +103,15 @@ def test_mqtt_sensor_problem_entity(engine):
     st["rooms"][0]["health_warnings"] = ["x"]
     mqtt.publish(st)
     assert json.loads(messages["wifisense/room/study/state"])["health_warnings"] == ["x"]
+
+
+def test_configured_access_point_is_never_offline(tmp_path):
+    cfg = Config.model_validate({
+        "data_dir": str(tmp_path),
+        "rooms": [{"name": "Study", "access_point": {"id": "router", "mac": AP, "x": 1, "y": 0},
+                   "nodes": [{"id": "desk", "mac": A, "x": 0, "y": 0}, {"id": "window", "mac": B, "x": 3, "y": 3}]}],
+    })
+    eng = Engine(cfg)
+    for t in range(100, 140):
+        st = feed(eng, t)
+    assert not any("offline" in w for w in link_warnings(st))

@@ -1367,7 +1367,9 @@ class Engine:
                     active[(rt.room.id, h["status"], l["tx"], l["rx"])] = (
                         rt.room.id, "warn.link_weak" if h["status"] == "weak_signal" else "warn.link_slow",
                         {"tx": l["tx_name"], "rx": l["rx_name"], "rssi": h["rssi"], "rate": h["rate"]})
-        for mac, seen in [(m, self.node_seen.get(m)) for rt in self.rooms.values() for m in rt.positions]:
+        # Only the room's own nodes: an access point or monitor is never "seen" as a node.
+        for mac, seen in [(n.mac.lower(), self.node_seen.get(n.mac.lower()))
+                          for rt in self.rooms.values() for n in rt.room.nodes]:
             if seen is None or now - seen > self.det.link_timeout_s:
                 for rt in self.rooms.values():
                     if mac in rt.positions:
