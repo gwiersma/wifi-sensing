@@ -1,0 +1,128 @@
+blueprint:
+  name: WiFi Sensing possible fall notification
+  description: >-
+    Send an actionable notification to a phone (Home Assistant Companion app)
+    when a WiFi Sensing room reports a possible fall. "OK, reset" presses the
+    room's reset button; "Send help" runs your escalation actions. If nobody
+    answers within the timeout, the escalation actions run too. Requires
+    detection.fall_detection: true on the server. This is an assistive signal,
+    not a certified fall alarm.
+  domain: automation
+  source_url: https://github.com/gwiersma/wifi-sensing/blob/main/homeassistant/blueprints/fall_notification.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    fall_sensor:
+      name: Possible fall sensor
+      description: The room's "Possible fall" sensor.
+      selector:
+        entity:
+          filter:
+            - integration: mqtt
+              domain: binary_sensor
+              device_class: safety
+              device:
+                manufacturer: wifisense
+    reset_button:
+      name: Reset fall alarm button
+      description: The same room's "Reset fall alarm" button.
+      selector:
+        entity:
+          filter:
+            - integration: mqtt
+              domain: button
+              device:
+                manufacturer: wifisense
+    notify_device:
+      name: Phone to notify
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    confirm_timeout:
+      name: Confirmation timeout
+      description: Minutes to wait for an answer before running the escalation actions.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 120
+          step: 1
+          unit_of_measurement: min
+          mode: box
+    escalation_actions:
+      name: Escalation actions
+      description: >-
+        Run on "Send help" or when nobody answers in time, for example notify
+        more people, call a phone or switch on all lights. The room_name
+        variable holds the room's name.
+      default: []
+      selector:
+        action:
+
+variables:
+  fall_entity: !input fall_sensor
+  room_name: >-
+    {{ area_name(fall_entity) or device_attr(device_id(fall_entity), 'name')
+       or state_attr(fall_entity, 'friendly_name') or fall_entity }}
+triggers:
+  - trigger: state
+    entity_id: !input fall_sensor
+    from: "off"
+    to: "on"
+actions:
+  - variables:
+      action_ok: "{{ 'WIFISENSE_FALL_OK_' ~ context.id }}"
+      action_help: "{{ 'WIFISENSE_FALL_HELP_' ~ context.id }}"
+      notification_tag: "{{ 'wifisense_fall_' ~ fall_entity }}"
+  - domain: mobile_app
+    type: notify
+    device_id: !input notify_device
+    title: "Possible fall"
+    message: "WiFi Sensing detected a possible fall in {{ room_name }}. Please check."
+    data:
+      tag: "{{ notification_tag }}"
+      push:
+        interruption-level: time-sensitive
+      ttl: 0
+      priority: high
+      actions:
+        - action: "{{ action_ok }}"
+          title: "OK, reset"
+        - action: "{{ action_help }}"
+          title: "Send help"
+  - wait_for_trigger:
+      - trigger: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: "{{ action_ok }}"
+        id: ok
+      - trigger: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: "{{ action_help }}"
+        id: help
+      - trigger: state
+        entity_id: !input fall_sensor
+        to: "off"
+        id: cleared
+    timeout:
+      minutes: !input confirm_timeout
+    continue_on_timeout: true
+  - choose:
+      - conditions: "{{ wait.trigger is not none and wait.trigger.id == 'ok' }}"
+        sequence:
+          - action: button.press
+            target:
+              entity_id: !input reset_button
+      - conditions: "{{ wait.trigger is not none and wait.trigger.id == 'cleared' }}"
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input notify_device
+            message: "Possible fall in {{ room_name }} was reset."
+            data:
+              tag: "{{ notification_tag }}"
+    default: !input escalation_actions
+mode: single
+max_exceeded: silent
