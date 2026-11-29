@@ -100,6 +100,7 @@ class PlanSkeletons {
     this.tracks = new Map();
     this.origins = new Map();
     this.nextId = 0;
+    this.headless = false;   // the 3D map draws the tracks: skip the SVG work
     this.labelK = 1;   // SVG units per CSS pixel (labels keep a constant screen size)
     this.frame = (now) => this.animate(now);
   }
@@ -231,9 +232,10 @@ class PlanSkeletons {
         this.tracks.delete(key);
         continue;
       }
+      this.step(track, dt);
+      if (this.headless) continue;
       track.group.setAttribute("opacity", track.opacity);
       track.trail.setAttribute("opacity", track.opacity);
-      this.step(track, dt);
       this.place(track);
       if (this.origins.has(track.roomId)) {
         if (track.body === "pet") this.paintPet(track);
@@ -241,7 +243,7 @@ class PlanSkeletons {
         this.updateTrail(track, now / 1000);
       }
     }
-    this.stackLabels(dt);
+    if (!this.headless) this.stackLabels(dt);
     this.request = this.tracks.size ? requestAnimationFrame(this.frame) : null;
     if (this.request == null) this.previousFrame = null;
   }
