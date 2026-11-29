@@ -664,6 +664,7 @@ class Engine:
         self.links: dict[tuple[str, str], Link] = {}
         self.node_seen: dict[str, float] = {}
         self.node_channel: dict[str, int] = {}   # rx MAC -> last reported WiFi channel
+        self._health_since: dict[tuple, float] = {}   # health condition -> first time seen
         self.node_ap: dict[str, str] = {}        # rx MAC -> BSSID of the AP it hears
         self.posture = PostureModel(self.data_dir / "posture_samples.json", k=self.det.knn_k)
         self.radar = RadarStore(cfg)
@@ -1338,6 +1339,48 @@ class Engine:
             out.append(tr(lang, f"warn.{scope}aps", aps=" / ".join(aps)))
         return out
 
+    def _link_health(self, l, online: bool) -> dict:
+        """Per-link setup health from existing data: offline, weak signal or low packet rate."""
+        rssi = None if l.last_rssi is None else round(l.last_rssi, 1)
+        rate = round(l.rate_hz, 1) if online else 0.0
+        if not online:
+            status = "offline"
+        elif rssi is not None and rssi < self.det.weak_rssi_dbm:
+            status = "weak_signal"
+        elif rate < self.det.low_rate_hz:
+            status = "low_rate"
+        else:
+            status = "ok"
+        return {"status": status, "rssi": rssi, "rate": rate}
+
+    def _health_warnings(self, now: float, links: list[dict], names: dict) -> dict[str, list[str]]:
+        """Room warnings for weak / slow links and offline nodes, once they held for health_debounce_s."""
+        lang = self.cfg.language
+        active: dict[tuple, tuple[str, str, dict]] = {}   # debounce key -> (room, message key, args)
+        for l in links:
+            h = l["health"]
+            ap = self.links[(l["tx"], l["rx"])].from_ap
+            if h["status"] not in ("weak_signal", "low_rate"):
+                continue
+            for rt in self.rooms.values():
+                if l["rx"] in rt.positions and (l["tx"] in rt.positions or ap):
+                    active[(rt.room.id, h["status"], l["tx"], l["rx"])] = (
+                        rt.room.id, "warn.link_weak" if h["status"] == "weak_signal" else "warn.link_slow",
+                        {"tx": l["tx_name"], "rx": l["rx_name"], "rssi": h["rssi"], "rate": h["rate"]})
+        for mac, seen in [(m, self.node_seen.get(m)) for rt in self.rooms.values() for m in rt.positions]:
+            if seen is None or now - seen > self.det.link_timeout_s:
+                for rt in self.rooms.values():
+                    if mac in rt.positions:
+                        active[(rt.room.id, "offline", mac, "")] = (
+                            rt.room.id, "warn.node_offline", {"node": names.get(mac, mac)})
+        since = {k: self._health_since.get(k, now) for k in active}
+        self._health_since = since
+        out: dict[str, list[str]] = {}
+        for k, (room_id, key, args) in active.items():
+            if now - since[k] >= self.det.health_debounce_s:
+                out.setdefault(room_id, []).append(tr(lang, key, **args))
+        return out
+
     def _floor_occupancy(self, f: Floor) -> dict | None:
         frt = self.floor_runtimes.get(f.id)
         return frt.occupancy.estimate() if frt is not None and frt.sparse() else None
@@ -1375,6 +1418,7 @@ class Engine:
                 "rooms": link_rooms, "online": now - l.last_t <= self.det.link_timeout_s,
                 "rate": round(l.rate_hz, 1) if now - l.last_t <= self.det.link_timeout_s else 0.0, "subcarriers": l.n_sub,
                 "rssi": None if l.last_rssi is None else round(l.last_rssi, 1),
+                "health": self._link_health(l, now - l.last_t <= self.det.link_timeout_s),
                 "calibrated": bool(l.baseline and l.baseline.calibrated),
                 "baseline": l.baseline is not None,
                 "motion": round(sc.motion, 2) if sc else None,
@@ -1382,6 +1426,10 @@ class Engine:
                 "score": round(sc.total, 2) if sc else None,
             })
 
+        health_warnings = self._health_warnings(now, links, names)
+        for r in rooms:
+            r["health_warnings"] = health_warnings.get(r["id"], [])
+            r["warnings"] = r["warnings"] + r["health_warnings"]
         online = {mac: now - t <= self.det.link_timeout_s for mac, t in self.node_seen.items()}
         ap_macs = {l.tx for l in self.links.values() if l.from_ap}
         unknown = sorted(m for m, t in self.node_seen.items()

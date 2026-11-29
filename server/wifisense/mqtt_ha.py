@@ -247,6 +247,12 @@ class HomeAssistantMqtt:
         self._entity("sensor", f"{k}_last_calibration", dev, {
             "name": self.T("last_calibration"), "state_topic": st, "device_class": "timestamp",
             "entity_category": "diagnostic", "value_template": "{{ value_json.last_calibration }}"})
+        self._entity("binary_sensor", f"{k}_sensor_problem", dev, {
+            "name": self.T("sensor_problem"), "device_class": "problem", "state_topic": st,
+            "entity_category": "diagnostic",
+            "value_template": "{{ 'ON' if value_json.health_warnings | length > 0 else 'OFF' }}",
+            "json_attributes_topic": st,
+            "json_attributes_template": "{{ {'warnings': value_json.health_warnings} | tojson }}"})
         self._radar_discovery(room, dev, st)
 
     def _radar_discovery(self, room: Room, dev: dict, st: str) -> None:
@@ -316,6 +322,7 @@ class HomeAssistantMqtt:
                 "possible_fall": r.get("possible_fall", False), "fall": r.get("fall"),
                 "floor": r["floor"], "postures": r["posture_counts"],
                 "last_calibration": r["last_calibration"],
+                "health_warnings": r.get("health_warnings", []),
                 "persons": [{k: p.get(k) for k in ("id", "x", "y", "posture", "confidence", "body_class")}
                             for p in r["persons"]],
                 "zones": {z["name"]: {"count": z["count"], "occupied": z["occupied"],

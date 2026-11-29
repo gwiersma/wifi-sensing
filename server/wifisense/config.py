@@ -267,6 +267,9 @@ class Detection(BaseModel):
     window_s: float = 2.0             # Window for motion features
     tick_hz: float = 4.0              # How often to compute state
     link_timeout_s: float = 5.0       # Time without data before a link goes offline
+    weak_rssi_dbm: float = -75.0      # Links weaker than this are flagged (good setups sit at -50 to -65)
+    low_rate_hz: float = 10.0         # Links with fewer packets per second are flagged
+    health_debounce_s: float = 30.0   # A health condition must hold this long before a warning shows
     presence_threshold: float = 0.25  # Minimum tomography intensity for a person
     min_person_distance: float = 0.9  # Meters between two people
     max_persons: int = 6              # Per room
