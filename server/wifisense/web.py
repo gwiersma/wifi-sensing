@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
 
+from .auth import AuthManager, install as install_auth
 from .engine import Engine
 from .ota import router as ota_router
 
@@ -124,10 +125,17 @@ class Hub:
             self.clients.discard(ws)
 
 
-def create_app(engine: Engine, hub: Hub) -> FastAPI:
+def create_app(engine: Engine, hub: Hub, auth: AuthManager | None = None) -> FastAPI:
     app = FastAPI(title="wifisense", docs_url="/api/docs")
+    if engine.cfg.auth.mode == "oidc":
+        install_auth(app, auth or AuthManager(engine.cfg.auth, engine.cfg.data_dir))
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     app.include_router(ota_router(engine))
+
+    @app.get("/healthz", include_in_schema=False)
+    async def healthz():
+        """Liveness check; public even with auth enabled, so it reveals nothing else."""
+        return {"status": "ok"}
 
     @app.get("/")
     async def index():

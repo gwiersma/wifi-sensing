@@ -88,9 +88,15 @@ async def amain(config_path: str | None) -> None:
 
     tasks.append(asyncio.create_task(ticker()))
 
+    proxy = {"forwarded_allow_ips": "*"} if cfg.auth.trust_proxy else {}
     server = uvicorn.Server(uvicorn.Config(create_app(engine, hub), host=cfg.web.host,
-                                           port=cfg.web.port, log_level="warning"))
+                                           port=cfg.web.port, log_level="warning", **proxy))
     log.info("Web interface at http://%s:%d", cfg.web.host, cfg.web.port)
+    if cfg.auth.mode == "none":
+        log.warning("Web authentication is off (auth.mode: none): anyone who can reach port %d has full access. "
+                    "Enable auth.mode: oidc before exposing the UI beyond your LAN.", cfg.web.port)
+    else:
+        log.info("OIDC login enabled for %s", cfg.auth.public_base_url)
 
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

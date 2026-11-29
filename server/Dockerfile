@@ -17,6 +17,6 @@ VOLUME ["/config", "/data"]
 
 # 8080 = webinterface, 5566/udp = CSI van de ESP32 nodes
 EXPOSE 8080 5566/udp
-HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/state', timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"
 
 ENTRYPOINT ["wifisense"]

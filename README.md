@@ -168,6 +168,9 @@ cp config/config.example.yaml config/config.yaml   # MQTT, language; rooms can a
 docker compose up -d --build
 ```
 
+The web UI has no login by default; see [Authentication (OIDC)](#authentication-oidc)
+before making it reachable beyond your LAN.
+
 Then, in the web UI:
 1. **Draw your map:**
    - floors;
@@ -221,6 +224,128 @@ actions:
       topic: wifisense/cmd/away
       payload: "{{ 'on' if is_state('group.family', 'not_home') else 'off' }}"
       retain: true
+```
+
+## Authentication (OIDC)
+
+> [!WARNING]
+> With the default `auth.mode: none` there is **no login**: anyone who can reach
+> port 8080 sees who is home, edits the layout and can upload firmware. That is
+> fine on a trusted home LAN only. **Enable `auth.mode: oidc` before the UI is
+> reachable from anywhere else** (port forward, VPN with guests, a reverse proxy
+> on the internet, a shared network).
+
+With `auth.mode: oidc` the web UI, the REST API and the WebSocket require a login
+through your OpenID Connect provider (Authentik, Keycloak, Authelia, Zitadel,
+Google, ...). MQTT / Home Assistant is not affected.
+
+```yaml
+auth:
+  mode: oidc
+  public_base_url: https://wifisense.example.com
+  trust_proxy: true                  # behind a reverse proxy, see below
+  oidc:
+    issuer: https://auth.example.com/application/o/wifisense/
+    client_id: wifisense
+    client_secret: ...               # or env WIFISENSE_OIDC_CLIENT_SECRET
+    scopes: [openid, profile, email, groups]
+    allowed_groups: [wifisense-admins]
+    viewer_groups: [wifisense-viewers]
+  api_tokens:
+    - {name: ha-script, token: <at least 32 random characters>, role: viewer}
+```
+
+Register these URLs with the provider:
+
+| | URL |
+|---|---|
+| Redirect URI | `<public_base_url>/auth/callback` |
+| Post-logout redirect URI | `<public_base_url>/auth/logged-out` |
+
+**Roles.** *Admin* (members of `allowed_groups` or listed in `allowed_emails`)
+can do everything. *Viewer* (`viewer_groups` / `viewer_emails`) sees the
+dashboard, the read-only API and the WebSocket; admin controls are hidden and the
+server rejects their requests. Email lists only match when the provider marks
+the address as verified (`email_verified: true`); groups are the more robust
+choice. A user in no list is refused, unless you set `default_role`.
+
+| Route group | Anonymous | Viewer | Admin |
+|---|---|---|---|
+| `GET /healthz`, `/auth/login`, `/auth/callback`, `/auth/me`, `/auth/logged-out` | ✓ | ✓ | ✓ |
+| Dashboard `/`, `/static/*`, `GET /api/*` (state, rooms, floors, plans, activity), API docs, WebSocket `/ws` | – | ✓ | ✓ |
+| Everything that changes something (`POST`/`PUT`/`DELETE /api/*`: layout, rooms, floors, floor plans, calibration, training, reset fall, activity) | – | – | ✓ |
+| `/flash`, `/ota`, `/api/ota/*` (admins also still need the OTA admin token) | – | – | ✓ |
+| `/api/ota/node`, `/api/ota/image/*` (ESP32 nodes, OTA node token) | node token | node token | node token |
+
+**Sessions and CSRF.** After login the browser gets a signed `HttpOnly`,
+`SameSite=Lax` session cookie (`Secure` when served over HTTPS) that expires on
+the server after `session_max_age_s` (12 h by default). The signing secret comes
+from `auth.session_secret` / `WIFISENSE_SESSION_SECRET`, or is generated once in
+`data_dir/session_secret`; deleting that file signs everybody out. Every
+state-changing browser request must carry the session's CSRF token
+(`X-CSRF-Token`, added by the UI) and a matching `Origin`. *Sign out* ends the
+session and, when the provider supports it, its single sign-on session too.
+
+**Scripts.** Send an API token as `Authorization: Bearer <token>` or
+`X-API-Token: <token>` (use the latter for `/api/ota/*`, where `Authorization`
+carries the OTA token). API tokens are compared in constant time and never logged.
+
+```bash
+curl -H "Authorization: Bearer $WIFISENSE_TOKEN" https://wifisense.example.com/api/state
+```
+
+`GET /healthz` stays public for container health checks; it only returns `{"status": "ok"}`.
+
+### Authentik
+
+1. *Applications → Providers → Create → OAuth2/OpenID Provider*: client type
+   *Confidential*, redirect URI `https://wifisense.example.com/auth/callback`
+   (strict), signing key: any certificate (RS256). Note the client ID and secret.
+2. *Applications → Create*: slug `wifisense`, using that provider. The issuer is
+   `https://auth.example.com/application/o/wifisense/`.
+3. Create groups `wifisense-admins` and `wifisense-viewers` and add users. The
+   default `profile` scope mapping already puts `groups` in the token.
+4. Optionally bind the groups to the application so other users cannot log in at all.
+
+### Keycloak
+
+1. In your realm: *Clients → Create client*, type *OpenID Connect*, client ID
+   `wifisense`, *Client authentication* on, *Standard flow* only.
+2. *Valid redirect URIs* `https://wifisense.example.com/auth/callback`, *Valid post
+   logout redirect URIs* `https://wifisense.example.com/auth/logged-out`, *Web
+   origins* `https://wifisense.example.com`. Under *Advanced*, set *PKCE method* `S256`.
+3. Copy the secret from *Credentials*. The issuer is `https://keycloak.example.com/realms/<realm>`.
+4. Groups: *Client scopes → Create* `groups` with a *Group Membership* mapper
+   (token claim name `groups`, *Full group path* off, add to ID token and userinfo),
+   and add it to the client as a default scope. Create `wifisense-admins` /
+   `wifisense-viewers` groups.
+
+### Reverse proxy
+
+Terminate HTTPS at the proxy, set `public_base_url` to the public URL and
+`trust_proxy: true`, and make sure only the proxy can reach port 8080 (with
+`trust_proxy` the server believes `X-Forwarded-*`). The proxy must pass
+WebSocket upgrades for `/ws`. Caddy:
+
+```caddy
+wifisense.example.com {
+    reverse_proxy 192.168.1.10:8080   # WebSockets and X-Forwarded-* work out of the box
+}
+```
+
+nginx:
+
+```nginx
+location / {
+    proxy_pass http://192.168.1.10:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
 ```
 
 ## Privacy: don't monitor your neighbours
