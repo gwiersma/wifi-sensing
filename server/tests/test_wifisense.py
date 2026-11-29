@@ -1,3 +1,4 @@
+import collections
 import json
 import struct
 
@@ -114,7 +115,9 @@ def test_detects_person_in_correct_room_only(house):
     persons = rooms["woonkamer"]["persons"]
     assert persons
     p = truth[0]
-    assert min(np.hypot(q["x"] - p.x, q["y"] - p.y) for q in persons) < 1.0
+    # lying people are only reached by low links, so they are localised less precisely
+    tolerance = 1.5 if p.truth_posture == "lying" else 1.0
+    assert min(np.hypot(q["x"] - p.x, q["y"] - p.y) for q in persons) < tolerance
     # House and floor totals
     st = late[-1]
     assert st["presence"] and st["count"] >= 1
@@ -589,3 +592,84 @@ def test_sleep_entities_in_home_assistant(house):
     keys = [k for k in published if "/woonkamer_zone_bed_" in k]
     assert {k.split("/")[-2] for k in keys} >= {"woonkamer_zone_bed_in_bed", "woonkamer_zone_bed_restlessness",
                                                 "woonkamer_zone_bed_breathing", "woonkamer_zone_bed_out_of_bed"}
+
+
+# ------------------------------------------------------------- body class
+class _F:
+    def __init__(self, high_rel, mid_rel, motion=0.0):
+        self.high_rel, self.mid_rel, self.motion, self.has_height, self.static = high_rel, mid_rel, motion, True, 3.0
+
+
+def test_body_class_votes():
+    from wifisense.bodyclass import BodyVotes
+    adult = BodyVotes()
+    for _ in range(10):
+        adult.add(_F(1.0, 1.0, motion=5.0), "walking")
+    assert adult.decide()[0] == "adult"
+    for _ in range(200):                      # lies down afterwards: only low links
+        adult.add(_F(0.05, 0.1), "lying")
+    assert adult.decide()[0] == "adult", "a person never turns into a pet"
+    assert adult.counts_as_person("adult")
+
+    child = BodyVotes()
+    for _ in range(10):
+        child.add(_F(0.3, 0.9, motion=4.0), "walking")
+    assert child.decide()[0] == "child"
+
+    pet = BodyVotes()
+    for _ in range(3):
+        pet.add(_F(0.02, 0.05), "standing")
+    assert pet.decide()[0] == "unknown" and not pet.counts_as_person("unknown")
+    for _ in range(20):
+        pet.add(_F(0.02, 0.05), "standing", speed=0.8)
+    assert pet.decide()[0] == "pet" and not pet.counts_as_person("pet")
+
+
+@pytest.mark.parametrize("kind", ["adult", "pet"])
+def test_body_class_in_simulator(tmp_path, kind):
+    from wifisense.evaluate import _advance
+    sc = {"enabled": True, "persons": int(kind == "adult"), "pets": int(kind == "pet")}
+    cfg = Config.model_validate({"data_dir": str(tmp_path), "sources": {"simulator": sc},
+                                 "rooms": [{"name": "Kamer", "width": 5, "depth": 4}]})
+    prepare_config(cfg)
+    eng = Engine(cfg)
+    t = 1000.0
+    sim = Simulator(cfg, eng.ingest, lambda r, p: None, seed=2, start=t)
+    t = _advance(cfg, eng, sim, t, 3)
+    eng.start_calibration(25)
+    t = _advance(cfg, eng, sim, t, 40)
+    seen = collections.Counter()
+    present = []
+
+    def watch(now, st):
+        room = st["rooms"][0]
+        present.append(room["presence"])
+        for q in room["persons"]:
+            seen[q["body_class"]] += 1
+    _advance(cfg, eng, sim, t, 120, watch)
+    if kind == "adult":
+        assert seen["adult"] > 0 and seen["pet"] == 0 and seen["child"] == 0
+    else:
+        assert seen["pet"] > 0 and seen["adult"] == 0
+        assert sum(present) < 0.35 * len(present), "a pet alone should mostly not count as someone home"
+        assert eng.state["rooms"][0]["count"] == 0 or not eng.state["rooms"][0]["presence"]
+
+
+def test_body_class_in_home_assistant(house):
+    from wifisense.mqtt_ha import HomeAssistantMqtt
+    cfg, eng, sim, t0 = house
+    published = {}
+
+    class FakeClient:
+        def publish(self, topic, payload=None, retain=False):
+            published[topic] = payload
+
+    ha = HomeAssistantMqtt(cfg, lambda *a: None)
+    ha.client, ha.connected = FakeClient(), True
+    ha._publish_discovery()
+    for cls in ("adults", "children", "pets"):
+        assert any(k.endswith(f"/woonkamer_{cls}/config") for k in published)
+    _run(cfg, sim, eng, t0, 3)
+    ha.publish(eng.state)
+    payload = json.loads(published["wifisense/room/woonkamer/state"])
+    assert {"adults", "children", "pets"} <= set(payload)

@@ -15,6 +15,7 @@ import numpy as np
 
 from .config import Area, Config, Floor, FloorPlan, Node, Room
 from .activity import ActivityMap
+from .bodyclass import BodyVotes
 from .breathing import estimate
 from .sleep import BedState, update as sleep_update
 
@@ -51,6 +52,9 @@ class Track:
     method: str = "heuristiek"
     features: dict = field(default_factory=dict)
     pf: PostureFeatures | None = None
+    body: BodyVotes = field(default_factory=BodyVotes)
+    body_class: str = "unknown"
+    body_conf: float = 0.0
     breathing_bpm: float | None = None
     breathing_conf: float = 0.0
     still_since: float | None = None
@@ -144,6 +148,8 @@ class Tracker:
         new.raw.extend(old.raw)
         new.votes.extend(old.votes)
         new.fall_state, new.fall_since = old.fall_state, old.fall_since
+        new.body = old.body
+        new.body_class, new.body_conf = old.body_class, old.body_conf
         self.lost = [(s, t) for s, t in self.lost if t is not old]
 
     def reset(self) -> None:
@@ -179,6 +185,9 @@ class RoomRuntime:
         self.fall_events = 0
         self.fall_info: dict | None = None
         self.fall_candidates: list[dict] = []
+        self.class_counts = {"adult": 0, "child": 0, "pet": 0}
+        self._fall_reset_at = float("-inf")
+        self._last_tick = 0.0
         self.beds: dict[str, BedState] = {}
         self._bed_t: float | None = None
         self.wall_clock = time.time        # overridable in tests
@@ -190,6 +199,7 @@ class RoomRuntime:
 
     def process(self, now: float, scores: dict[tuple, LinkScore], posture: PostureModel,
                 calibrating: bool, links: dict | None = None) -> None:
+        self._last_tick = now
         det = self.cfg.detection
         pos = self.positions
         candidates = [k for k in scores if k[0] in pos and k[1] in pos]
@@ -217,6 +227,8 @@ class RoomRuntime:
             t.posture = tally.most_common(1)[0][0]
             t.confidence = float(np.mean([c for l, c in t.votes if l == t.posture]))
             t.method, t.features, t.pf = method, features_dict(pf), pf
+            t.body.add(pf, label, t.speed)
+            t.body_class, t.body_conf = t.body.decide()
 
         # Cap activity map updates at 2 s per tick to avoid counting stalls.
         dt = 0.0 if self._last_t is None else min(now - self._last_t, 2.0)
@@ -239,12 +251,17 @@ class RoomRuntime:
         strong = sum(1 for s in room_scores if s > 3.0)
         # Breathing is the strongest proof that a motionless person is still there.
         # A radar is extra evidence; it never creates tracks and respects exclusions.
-        evidence = (bool(self.tracks) or (room_scores and strong >= max(2, len(room_scores) // 4))
-                    or self.breathing_bpm is not None or self.radar_presence())
+        # Pets are tracked but are not "someone home": only people count as evidence.
+        humans = [t for t in self.tracks if t.body.counts_as_person(t.body_class)]
+        only_pets = bool(self.tracks) and not humans
+        evidence = (bool(humans)
+                    or (not only_pets and room_scores and strong >= max(2, len(room_scores) // 4))
+                    or (not only_pets and self.breathing_bpm is not None) or self.radar_presence())
         if evidence and not calibrating:
             self.last_evidence = now
         self.presence = self.last_evidence > 0 and (now - self.last_evidence) < det.person_hold_s
-        self.count = len(self.tracks) if self.tracks else (1 if self.presence else 0)
+        self.count = len(humans) if humans else (1 if self.presence else 0)
+        self.class_counts = {c: sum(1 for t in self.tracks if t.body_class == c) for c in ("adult", "child", "pet")}
         self.motion_level = float(np.mean([scores[k].motion for k in self.keys])) if self.keys else 0.0
 
     def radar_presence(self) -> bool:
@@ -323,7 +340,8 @@ class RoomRuntime:
             if any(near(c, t) for c in self.fall_candidates):
                 continue
             start = self._sudden_drop(t, now)
-            if start is not None:
+            # a reset acknowledges everything that happened before it
+            if start is not None and start > self._fall_reset_at:
                 self.fall_candidates.append({"since": start, "x": t.x, "y": t.y, "person": t.id,
                                              "down": 0, "ticks": 0, "confirmed": False})
 
@@ -358,6 +376,7 @@ class RoomRuntime:
     def reset_fall(self) -> None:
         self.fall_active = False
         self.fall_candidates = []
+        self._fall_reset_at = self._last_tick
         for t in self.tracks:
             t.fall_state = None
 
@@ -493,6 +512,7 @@ class RoomRuntime:
             "breathing_bpm": None if t.breathing_bpm is None else round(t.breathing_bpm, 1),
             "breathing_confidence": round(t.breathing_conf, 2),
             "fall_state": t.fall_state,
+            "body_class": t.body_class, "body_confidence": t.body_conf,
             "strength": round(t.strength, 2), "features": t.features,
         } for t in sorted(self.tracks, key=lambda t: t.id)]
         zones = []
@@ -508,6 +528,8 @@ class RoomRuntime:
             "id": r.id, "name": r.name, "floor": r.floor,
             "width": r.width, "depth": r.depth, "plan_x": r.plan_x, "plan_y": r.plan_y,
             "presence": self.presence, "count": self.count, "motion_level": round(self.motion_level, 2),
+            "adults": self.class_counts["adult"], "children": self.class_counts["child"],
+            "pets": self.class_counts["pet"],
             "breathing_bpm": None if self.breathing_bpm is None else round(self.breathing_bpm, 1),
             "breathing_confidence": round(self.breathing_conf, 2),
             "possible_fall": self.fall_active, "fall": self.fall_info if self.fall_active else None,
