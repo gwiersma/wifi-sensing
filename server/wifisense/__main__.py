@@ -55,6 +55,8 @@ async def amain(config_path: str | None) -> None:
                 engine.start_calibration(float(payload or 30), room)
             elif cmd == "reset_fall" and room:
                 engine.reset_fall(room)
+            elif cmd == "away" and room is None and payload in ("on", "off"):
+                engine.set_away(payload == "on")
         mqtt = HomeAssistantMqtt(cfg, on_cmd)
         engine.layout_listeners.append(mqtt.republish)
         mqtt.start()

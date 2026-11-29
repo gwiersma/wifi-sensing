@@ -182,12 +182,46 @@ Then, in the web UI:
 1. Enable MQTT in `config.yaml`, or set `MQTT_HOST`, `MQTT_USERNAME` and `MQTT_PASSWORD` in compose.
 2. Set `language: en | nl` for entity names.
 
+**Node offline alert** runs your notification action when a selected node stays offline for five minutes by default. Choose a different delay if needed. A node that comes back online before the delay expires cancels the alert. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Fnode_offline_alert.yaml)
+
 Devices appear under *Settings → Devices & services → MQTT*:
 
 | Device | Entities |
 |---|---|
 | **WiFi Sensing** (house) | Someone home · People total · people per posture · per floor *occupied* and *people* · *Calibrate all rooms* button |
 | **WiFi Sensing ‹room›** (area = room) | Presence · Motion · People count · Postures (attribute `persons` with position and posture) · people per posture · per zone *occupied* and *people* · *Calibrate empty room* button |
+
+The room devices also show diagnostics for their placed nodes. Packet rate
+sums the active links involving each node, and RSSI is the median of the most
+recent readings on those links. A shared node appears on its first configured
+room device. The house device lists offline node IDs in the **Nodes offline**
+sensor's attributes.
+
+### Automatic recalibration while away
+
+Publish `on` to `wifisense/cmd/away` when everyone leaves and `off` when someone
+returns. Substitute your configured MQTT base topic if it differs. The server
+waits for every room to report no presence with live sensing data for
+`calibration.auto_after_s` seconds (default 600) and starts a 30-second
+calibration at most once per `calibration.auto_interval_h` hours (default 24).
+It discards the new samples if presence returns or a room loses coverage.
+Each room device reports its last successful calibration time.
+
+```yaml
+alias: Report household away state to WiFi Sensing
+triggers:
+  - trigger: state
+    entity_id: group.family
+    to: null
+  - trigger: homeassistant
+    event: start
+actions:
+  - action: mqtt.publish
+    data:
+      topic: wifisense/cmd/away
+      payload: "{{ 'on' if is_state('group.family', 'not_home') else 'off' }}"
+      retain: true
+```
 
 ## Privacy: don't monitor your neighbours
 
