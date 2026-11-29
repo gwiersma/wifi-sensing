@@ -25,7 +25,7 @@ function selectedFloor() {
 }
 
 function floorControlsLocked() {
-  return ui.editing || ui.layoutBusy || roomEd.busy || roomEd.drag || roomEd.resetting;
+  return ui.editing || floorNodeEditing() || ui.layoutBusy || roomEd.busy || roomEd.drag || roomEd.resetting;
 }
 
 // Keep successful edits visible while waiting for the WebSocket snapshot.
@@ -623,7 +623,7 @@ function selectedZone(room, field = roomEd.zone?.field) {
 function renderRoomEditor() {
   const room = selectedRoom();
   const active = roomEd.active;
-  const disabled = roomEd.busy || !!roomEd.drag || !!roomEd.resetting || ui.layoutBusy || !!ui.editing;
+  const disabled = roomEd.busy || !!roomEd.drag || !!roomEd.resetting || ui.layoutBusy || !!ui.editing || floorNodeEditing();
   renderBoxEditor(disabled);
   const toggle = $("#edit-rooms"), addRoom = $("#new-room"), addZone = $("#new-zone");
   toggle.disabled = disabled || !ui.state.floors.length;
@@ -641,7 +641,7 @@ function renderRoomEditor() {
   const el = $("#room-editor");
   const details = $("#room-details-panel");
   const privacy = $("#privacy-controls");
-  el.hidden = !active || !room;
+  el.hidden = !active || !room || floorNodeEditing();
   if (el.hidden) {
     renderMarkup(details, "");
     renderMarkup(privacy, "");
