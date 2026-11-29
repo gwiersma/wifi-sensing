@@ -267,7 +267,7 @@ button, select, input { font: inherit; color: inherit; }
 .sheet-persons, .sheet-beds { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
 .sheet-persons li { display: flex; align-items: center; gap: 8px; }
 .sheet-persons li span { color: var(--ink); min-width: 0; }
-.sheet-persons svg { width: 26px; height: 30px; flex: none; --bone-width: 7px; --joint-width: 11px; }
+.sheet-persons li > svg { width: 26px; height: 30px; flex: none; --bone-width: 7px; --joint-width: 11px; }
 .room-sheet .hint { margin: 10px 0 0; font-size: 12px; }
 
 /* zijbalk */
@@ -318,13 +318,19 @@ select, input[type=number], input[type=text] {
 .suggestion { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; }
 
 .room-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.lungs { width: 1em; height: 1em; vertical-align: -0.12em; margin-right: 4px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.stat { min-width: 0; }
+.stat-breathing b { white-space: nowrap; }
+.stat-breathing .lungs { color: var(--low); }
+.breath-badge { display: inline-flex; align-items: center; white-space: nowrap; color: var(--low); font-weight: 600; }
+.breathing-hint { margin: -4px 0 10px; font-size: 12px; }
 .stat { background: var(--bg); border-radius: 8px; padding: 8px; }
 .stat b { display: block; font-size: 20px; }
 .stat span { font-size: 12px; color: var(--muted); }
 .persons { display: flex; flex-direction: column; gap: 6px; }
 .p-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px; border-radius: 8px; background: var(--bg); }
-.p-row svg { width: 34px; height: 38px; --bone-width: 6px; --joint-width: 10px; }
+.p-row > svg { width: 34px; height: 38px; --bone-width: 6px; --joint-width: 10px; }
 .p-row .meta { font-size: 12px; color: var(--muted); }
 .conf { width: 60px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
 .conf i { display: block; height: 100%; background: currentColor; }

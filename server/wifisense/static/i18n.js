@@ -281,6 +281,8 @@ const I18n = (() => {
     "body.pet": { en: "pet", nl: "huisdier" },
     "perMinute": { en: "{value} /min", nl: "{value} /min" },
     "breathing": { en: "Breathing", nl: "Ademhaling" },
+    "breathingConfidence": { en: "Breathing estimate confidence {percent}%", nl: "Zekerheid ademhalingsschatting {percent}%" },
+    "breathingHint": { en: "Breathing is estimated only for people who are still. It is an estimate from WiFi signals, not a medical device.", nl: "De ademhaling wordt alleen geschat voor mensen die stil zijn. Het is een schatting op basis van wifisignalen, geen medisch hulpmiddel." },
     "heartRate": { en: "Heart rate (radar)", nl: "Hartslag (radar)" },
     "fallStatus": { en: "Fall", nl: "Val" },
     "possibleFall": { en: "Possible fall", nl: "Mogelijke val" },
