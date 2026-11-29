@@ -3,18 +3,17 @@
 // 3D "dollhouse" view of the live map: a hand-written projection renderer on
 // Canvas 2D. World coordinates are metres (x, y on the floor, z up). The camera
 // orbits the vertical axis at a fixed isometric pitch, so projection is a small
-// affine map per frame. Depth uses the painter's algorithm: floors first, then
-// walls, people and nodes sorted back to front. Front walls are translucent so
-// people behind them stay visible.
+// affine map per frame. Floors, shadows and links go down first. Walls, people
+// and nodes are sorted back to front, with translucent front walls.
 //
 // It reuses the live state, the floor/room selection and the pose synthesis of
 // the 2D map: people come from `skeletons.tracks` (already eased and animated)
-// and joints from bodyPose() in skeleton.js. Per frame it allocates nothing of
-// its own; only bodyPose() itself returns fresh joint arrays.
+// and joints from bodyPose() in skeleton.js.
 
-const PITCH = Math.atan(1 / Math.SQRT2);   // true isometric elevation, 35.26 degrees
+const PITCH = 33 * Math.PI / 180;
 const PITCH_SIN = Math.sin(PITCH), PITCH_COS = Math.cos(PITCH);
 const DEFAULT_YAW = Math.PI / 4;
+const FIT_FRACTION = 0.85;
 const WALL_THICKNESS = 0.12;               // metres
 const WALL_PIECE = 0.5;                    // walls are split so depth sorting stays correct
 const SLAB_DEPTH = 0.16;
@@ -22,13 +21,16 @@ const TILE = 0.5;                          // floor tile grid in metres
 const MIN_ZOOM = 0.35, MAX_ZOOM = 9;
 const PET_STANDING = 0.3, PET_LYING = 0.11, PET_SITTING = 0.2;
 const LABEL_HEIGHT = 30;
+const ROOM_LABEL_FONT = "600 11px system-ui, sans-serif";
 const DASH_LINK = [7, 6], DASH_NONE = [];
 
 const JOINTS = ["neck", "nose", "leftEye", "rightEye", "leftEar", "rightEar", "leftShoulder", "rightShoulder",
   "leftElbow", "rightElbow", "leftWrist", "rightWrist", "leftHip", "rightHip", "leftKnee", "rightKnee",
   "leftAnkle", "rightAnkle"];
 const JOINT_COUNT = JOINTS.length;
-const HUMAN_BONES = Int8Array.from(BONES.flatMap(([a, b]) => [JOINTS.indexOf(a), JOINTS.indexOf(b)]));
+// The sphere covers the facial landmarks.
+const HUMAN_BONES = Int8Array.from(BONES.filter(([, b]) => !/Eye|Ear/.test(b))
+  .flatMap(([a, b]) => [JOINTS.indexOf(a), JOINTS.indexOf(b)]));
 // Pet joints: 0 rump, 1 chest, 2 head, 3 nose, 4 tail tip, 5-8 limb tops (FL, FR, BL, BR), 9-12 paws, 13-14 ears.
 const PET_JOINT_COUNT = 15;
 const PET_BONES = Int8Array.from([0, 1, 1, 2, 2, 3, 0, 4, 1, 5, 1, 6, 0, 7, 0, 8, 5, 9, 6, 10, 7, 11, 8, 12, 2, 13, 2, 14]);
@@ -45,7 +47,8 @@ class Map3D {
     this.w = 1; this.h = 1; this.dpr = 1;
     this.yaw = DEFAULT_YAW; this.zoom = 1; this.panX = 0; this.panY = 0;
     this.cos = Math.cos(DEFAULT_YAW); this.sin = Math.sin(DEFAULT_YAW);
-    this.cx = 0; this.cy = 0; this.zc = 0; this.radius = 3; this.zspan = 2.5;
+    this.cx = 0; this.cy = 0; this.zc = 0;
+    this.fitWidth = 4; this.fitHeight = 4;
     this.fitScale = 50; this.sc = 50;
     this.X = 0; this.Y = 0;                       // result of project()
     this.floorKey = "";
@@ -55,7 +58,7 @@ class Map3D {
     this.theme = null; this.themeKey = "";
     this.acc = new Float64Array(MAX_JOINTS * 3);
     this.sx = new Float64Array(MAX_JOINTS); this.sy = new Float64Array(MAX_JOINTS);
-    this.labels = new Float64Array(64);
+    this.roomLabelSlots = new Map();
     this.pointers = new Map();
     this.gesture = null;
     this.raf = null; this.time = 0;
@@ -128,7 +131,7 @@ class Map3D {
       .filter((g) => g.rooms.length);
     if (!groups.length && !all) groups.push({ floor: null, rooms: visibleRooms() });
 
-    // Bounds across all shown rooms and nodes (floors share x, y).
+    // The floor stack uses a shared footprint to keep floors apart while orbiting.
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     const grow = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
     for (const g of groups) {
@@ -136,16 +139,17 @@ class Map3D {
       for (const n of g.floor ? floorNodesOf(g.floor) : []) grow(n.x, n.y);
     }
     if (!Number.isFinite(x0)) { x0 = y0 = 0; x1 = y1 = 4; }
-    this.cx = (x0 + x1) / 2; this.cy = (y0 + y1) / 2;
-    this.radius = Math.max(1.5, Math.hypot(x1 - x0, y1 - y0) / 2 + 0.3);
-    const gap = groups.length > 1 ? 2 * this.radius * Math.tan(PITCH) + 2.2 : 0;
-    this.zspan = gap * (groups.length - 1) + 2.2;
-    this.zc = this.zspan / 2 - 0.2;
-    this.fitScale = this.computeFit();
+    const radius = Math.max(1.5, Math.hypot(x1 - x0, y1 - y0) / 2 + 0.3);
+    const gap = groups.length > 1 ? 2 * radius * Math.tan(PITCH) + 2.2 : 0;
     const floorKey = `${ui.floor}|${groups.length}`;
-    if (floorKey !== this.floorKey) { this.floorKey = floorKey; this.zoom = 1; this.panX = this.panY = 0; }
+    if (floorKey !== this.floorKey) {
+      this.floorKey = floorKey;
+      this.zoom = 1; this.panX = this.panY = 0;
+      this.roomLabelSlots.clear();
+    }
 
     const showNodes = $("#opt-nodes").checked, showLinks = $("#opt-links").checked;
+    const showHeat = $("#opt-heat").checked;
     const showZones = $("#opt-zones").checked, showPrivacy = $("#opt-privacy").checked;
     const wallH = Number($("#wall-height").value) || 1;
     const linkScore = new Map(st.links.map((l) => [`${l.tx}>${l.rx}`, l]));
@@ -165,10 +169,13 @@ class Map3D {
           const w = Math.min(r.width, z.x + z.width) - x, d = Math.min(r.depth, z.y + z.depth) - y;
           return w > 0 && d > 0 ? { x0: r.plan_x + x, y0: r.plan_y + y, x1: r.plan_x + x + w, y1: r.plan_y + y + d } : null;
         };
+        this.ctx.font = ROOM_LABEL_FONT;
         const room = {
           id: r.id, name: r.name, zOff, boxes, color: this.theme.rc[roomColorIndex(st.rooms, r.id)],
-          presence: !!r.presence, selected: ui.room === r.id, plan_x: r.plan_x, plan_y: r.plan_y,
-          lx: (big.x0 + big.x1) / 2, ly: (big.y0 + big.y1) / 2,
+          selected: ui.room === r.id, plan_x: r.plan_x, plan_y: r.plan_y,
+          labelBox: big, labelWidth: this.ctx.measureText(r.name).width + 4,
+          // renderPlan() has already painted the current live image into this canvas.
+          heat: showHeat && r.image ? ui.heatCache.get(r.id) : null, width: r.width, depth: r.depth,
           zones: showZones ? roomZones(r, "zones").map((z) => ({ ...clip(z), name: z.name, occupied: !!z.occupied })).filter((z) => z.x0 != null) : [],
           privacy: showPrivacy ? effectiveExclusions(r).map(clip).filter(Boolean) : [],
           fall: r.possible_fall && r.fall ? { x: r.plan_x + r.fall.x, y: r.plan_y + r.fall.y } : null,
@@ -223,9 +230,10 @@ class Map3D {
         for (let i = 0; i < n; i++) {
           const s0 = (horizontal ? ax : ay) + len * i / n - (i === 0 ? half : 0);
           const s1 = (horizontal ? ax : ay) + len * (i + 1) / n + (i === n - 1 ? half : 0);
-          walls.push(horizontal
-            ? { kind: 0, key: 0, x0: s0, x1: s1, y0: ay - half, y1: ay + half, zOff, h: wallH, front: false }
-            : { kind: 0, key: 0, x0: ax - half, x1: ax + half, y0: s0, y1: s1, zOff, h: wallH, front: false });
+          const box = horizontal
+            ? { x0: s0, x1: s1, y0: ay - half, y1: ay + half }
+            : { x0: ax - half, x1: ax + half, y0: s0, y1: s1 };
+          walls.push({ ...box, kind: 0, key: 0, zOff, h: wallH, horizontal, start: i === 0, end: i === n - 1 });
         }
       }
     }
@@ -250,6 +258,8 @@ class Map3D {
     this.rooms = rooms; this.slabs = slabs; this.walls = walls; this.nodes = nodes; this.links = links;
     this.people = people; this.floorsInfo = infos;
     this.items = [...walls, ...people, ...nodes];
+    for (const id of this.roomLabelSlots.keys()) if (!roomById.has(id)) this.roomLabelSlots.delete(id);
+    this.setFitBounds(x0, y0, x1, y1);
     for (const info of infos) if (info.plan) this.image(info.plan.url);
   }
 
@@ -263,10 +273,41 @@ class Map3D {
     return img;
   }
 
+  // Measure the geometry in the default camera basis, in projected metres.
+  setFitBounds(x0, y0, x1, y1) {
+    const c = Math.cos(DEFAULT_YAW), s = Math.sin(DEFAULT_YAW);
+    this.cx = (x0 + x1) / 2;
+    this.cy = (y0 + y1) / 2;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    const point = (x, y, z) => {
+      const dx = x - this.cx, dy = y - this.cy;
+      const u = dx * c - dy * s, v = (dx * s + dy * c) * PITCH_SIN - z * PITCH_COS;
+      left = Math.min(left, u); right = Math.max(right, u);
+      top = Math.min(top, v); bottom = Math.max(bottom, v);
+    };
+    const box = (b, low, high) => {
+      for (const x of [b.x0, b.x1]) for (const y of [b.y0, b.y1]) {
+        point(x, y, low);
+        point(x, y, high);
+      }
+    };
+    for (const { b, room } of this.slabs) box(b, room.zOff - SLAB_DEPTH, room.zOff);
+    for (const wall of this.walls) box(wall, wall.zOff, wall.zOff + wall.h);
+    for (const n of this.nodes) { point(n.x, n.y, n.zf); point(n.x, n.y, n.z); }
+    for (const l of this.links) { point(l.ax, l.ay, l.az); point(l.bx, l.by, l.bz); }
+    if (!Number.isFinite(left)) box({ x0, y0, x1, y1 }, -SLAB_DEPTH, 0);
+
+    // Turn the projected midpoint back into an orbit pivot.
+    const u = (left + right) / 2;
+    this.cx += u * c; this.cy -= u * s;
+    this.zc = -(top + bottom) / (2 * PITCH_COS);
+    this.fitWidth = Math.max(0.1, right - left);
+    this.fitHeight = Math.max(0.1, bottom - top);
+    this.fitScale = this.computeFit();
+  }
+
   computeFit() {
-    const r = this.radius;
-    const width = 2 * r, height = 2 * r * PITCH_SIN + this.zspan * PITCH_COS;
-    return Math.max(8, Math.min(this.w * 0.92 / width, this.h * 0.9 / height));
+    return FIT_FRACTION * Math.min(this.w / this.fitWidth, this.h / this.fitHeight);
   }
 
   // ---------------------------------------------------------------- camera
@@ -462,14 +503,19 @@ class Map3D {
 
     this.drawSlabs();
     for (const info of this.floorsInfo) if (info.plan) this.drawPlanImage(info);
+    for (const room of this.rooms) if (room.heat) this.drawHeat(room);
     this.drawFloorMarks();
+    this.drawGroundShadows();
+    this.drawLinks();
 
     const items = this.items;
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
-      it.key = it.kind === 0 ? this.depth((it.x0 + it.x1) / 2, (it.y0 + it.y1) / 2)
+      const depth = it.kind === 0 ? this.depth((it.x0 + it.x1) / 2, (it.y0 + it.y1) / 2)
         : it.kind === 1 ? this.depth(it.room.plan_x + it.tr.x, it.room.plan_y + it.tr.y)
           : this.depth(it.x, it.y);
+      const floor = it.kind === 1 ? it.room.zOff : it.kind === 0 ? it.zOff : it.zf;
+      it.key = floor * PITCH_SIN + depth * PITCH_COS;
     }
     items.sort(byDepth);
     for (let i = 0; i < items.length; i++) {
@@ -478,7 +524,6 @@ class Map3D {
       else if (it.kind === 1) this.drawPerson(it);
       else this.drawNode(it);
     }
-    this.drawLinks();
     this.drawLabels();
   }
 
@@ -495,7 +540,6 @@ class Map3D {
       this.quad(b.x0, b.y0, z, b.x1, b.y0, z, b.x1, b.y1, z, b.x0, b.y1, z);
       ctx.fillStyle = room.color;
       ctx.fill();
-      if (room.presence) { ctx.globalAlpha = 0.16; ctx.fillStyle = th.accent; ctx.fill(); ctx.globalAlpha = 1; }
       // Subtle tile grid.
       ctx.beginPath();
       for (let x = b.x0 + TILE; x < b.x1 - 1e-6; x += TILE) {
@@ -508,6 +552,19 @@ class Map3D {
       }
       ctx.globalAlpha = 0.13; ctx.strokeStyle = th.ink; ctx.lineWidth = 1; ctx.stroke(); ctx.globalAlpha = 1;
     }
+  }
+
+  drawHeat(room) {
+    const ctx = this.ctx, c = this.cos * this.sc, s = this.sin * this.sc;
+    this.project(room.plan_x, room.plan_y, room.zOff);
+    ctx.save();
+    ctx.transform(c, s * PITCH_SIN, -s, c * PITCH_SIN, this.X, this.Y);
+    ctx.beginPath();
+    for (const b of room.boxes) ctx.rect(b.x0 - room.plan_x, b.y0 - room.plan_y, b.x1 - b.x0, b.y1 - b.y0);
+    ctx.clip();
+    ctx.globalAlpha = 0.35;
+    ctx.drawImage(room.heat, 0, 0, room.width, room.depth);
+    ctx.restore();
   }
 
   drawPlanImage(info) {
@@ -526,7 +583,7 @@ class Map3D {
     ctx.restore();
   }
 
-  // Zones, privacy zones, the selected outline, fall pulses, and room and floor names.
+  // Zones, privacy zones, the selected outline, and fall pulses.
   drawFloorMarks() {
     const ctx = this.ctx, th = this.theme;
     const pulse = this.reduceMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.time * 4);
@@ -554,18 +611,6 @@ class Map3D {
         ctx.beginPath(); ctx.ellipse(this.X, this.Y, r, r * PITCH_SIN, 0, 0, TAU); ctx.fill(); ctx.stroke();
       }
     }
-    ctx.globalAlpha = 0.7; ctx.fillStyle = th.ink;
-    ctx.font = "600 11px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    for (const room of this.rooms) {
-      this.project(room.lx, room.ly, room.zOff);
-      ctx.fillText(room.name, this.X, this.Y);
-    }
-    ctx.textAlign = "left"; ctx.font = "700 12px system-ui, sans-serif"; ctx.globalAlpha = 0.85;
-    for (const info of this.floorsInfo) {
-      if (!info.name) continue;
-      this.project(info.x, info.y + 0.5, info.zOff);
-      ctx.fillText(info.name, this.X, this.Y + 6);
-    }
     ctx.globalAlpha = 1;
   }
 
@@ -588,11 +633,42 @@ class Map3D {
   drawWall(w) {
     const th = this.theme, ctx = this.ctx;
     // Walls near the camera are see-through so people behind them stay visible.
-    w.front = w.key > 0.2;
-    ctx.globalAlpha = w.front ? 0.5 : 1;
-    this.prism(w.x0, w.y0, w.x1, w.y1, w.zOff, w.zOff + w.h, null, th.wallX, th.wallY, true);
+    const front = this.depth((w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2) > 0.2;
+    // Only draw an end face at the end of a wall, where the cut is visible.
+    const cap = (w.horizontal ? this.sin : this.cos) > 0 ? w.end : w.start;
+    const sideX = !w.horizontal || cap ? th.wallX : null;
+    const sideY = w.horizontal || cap ? th.wallY : null;
+    ctx.globalAlpha = front ? 0.48 : 1;
+    this.prism(w.x0, w.y0, w.x1, w.y1, w.zOff, w.zOff + w.h, null, sideX, sideY, true);
     ctx.globalAlpha = 1;
     this.prism(w.x0, w.y0, w.x1, w.y1, w.zOff, w.zOff + w.h, th.wallTop, null, null, true);
+  }
+
+  drawGroundShadows() {
+    for (const p of this.people) {
+      if (p.tr.opacity <= 0.01) continue;
+      const size = p.pet ? 0.36 : p.child ? 0.44 * CHILD_SCALE : 0.44;
+      this.project(p.room.plan_x + p.tr.x, p.room.plan_y + p.tr.y, p.room.zOff);
+      this.drawGroundShadow(size * this.sc, p.tr.opacity * 0.44);
+    }
+    for (const n of this.nodes) {
+      this.project(n.x, n.y, n.zf);
+      this.drawGroundShadow(Math.max(4, 0.15 * this.sc), 0.45);
+    }
+  }
+
+  drawGroundShadow(radius, opacity) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(this.X, this.Y);
+    ctx.scale(radius, radius * PITCH_SIN);
+    const shade = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    shade.addColorStop(0, "rgba(0,0,0,1)");
+    shade.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.globalAlpha = opacity;
+    ctx.fillStyle = shade;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
   }
 
   drawNode(n) {
@@ -601,12 +677,15 @@ class Map3D {
     this.project(n.x, n.y, n.zf);
     const fx = this.X, fy = this.Y;
     this.project(n.x, n.y, n.z);
-    ctx.globalAlpha = 0.35; ctx.strokeStyle = base; ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.5; ctx.strokeStyle = base; ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(this.X, this.Y); ctx.stroke();
-    const r = Math.max(3, 0.075 * this.sc);
+    const r = clamp(0.075 * this.sc, 3, 13);
+    const glow = ctx.createRadialGradient(this.X, this.Y, r / 2, this.X, this.Y, r * 3);
+    glow.addColorStop(0, base);
+    glow.addColorStop(1, "transparent");
+    ctx.fillStyle = glow;
+    ctx.globalAlpha = 0.48; ctx.beginPath(); ctx.arc(this.X, this.Y, r * 3, 0, TAU); ctx.fill();
     ctx.fillStyle = base;
-    ctx.globalAlpha = 0.12; ctx.beginPath(); ctx.arc(this.X, this.Y, r * 3.2, 0, TAU); ctx.fill();
-    ctx.globalAlpha = 0.28; ctx.beginPath(); ctx.arc(this.X, this.Y, r * 1.9, 0, TAU); ctx.fill();
     ctx.globalAlpha = 1; ctx.beginPath();
     if (n.floor) { ctx.moveTo(this.X, this.Y - r); ctx.lineTo(this.X + r, this.Y); ctx.lineTo(this.X, this.Y + r); ctx.lineTo(this.X - r, this.Y); ctx.closePath(); } else ctx.arc(this.X, this.Y, r, 0, TAU);
     ctx.fill();
@@ -662,14 +741,13 @@ class Map3D {
     set(2, 0, L + 0.13, back + (down ? 0.03 : 0.11));
     set(3, 0, L + 0.22, back + (down ? 0.02 : 0.07));
     set(4, wag, -L - 0.17, back + (down ? 0.03 : 0.12));
-    set(5, -0.06, L - 0.02, back); set(6, 0.06, L - 0.02, back);
-    set(7, -0.06, -L + 0.03, back); set(8, 0.06, -L + 0.03, back);
     set(13, -0.04, L + 0.1, back + (down ? 0.07 : 0.17)); set(14, 0.04, L + 0.1, back + (down ? 0.07 : 0.17));
     for (let i = 0; i < 4; i++) {
-      const front = i < 2, side = i % 2 ? 0.06 : -0.06;
+      const front = i < 2, side = i % 2 ? 0.1 : -0.1;
       const fwd = front ? L - 0.02 : -L + 0.03;
       const phase = tr.phase + (i % 2 ? Math.PI : 0) + (front ? 0 : Math.PI);
-      if (down || sit && front === false) set(9 + i, side * 1.4, fwd + (down ? 0.07 : 0.1), 0.02);
+      set(5 + i, side, fwd, sit && !front ? back - 0.05 : back);
+      if (down || (sit && !front)) set(9 + i, side * 1.4, fwd + (down ? 0.07 : 0.1), 0.02);
       else set(9 + i, side, fwd + Math.sin(phase) * swing, Math.max(0, Math.cos(phase)) * swing * 0.5);
     }
   }
@@ -683,86 +761,140 @@ class Map3D {
     const pet = p.pet, k = p.child ? CHILD_SCALE : 1;
     if (pet) this.petJoints(tr); else this.humanJoints(tr);
     const n = pet ? PET_JOINT_COUNT : JOINT_COUNT, acc = this.acc;
-    let top = 0;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let j = 0; j < n; j++) {
       const lat = acc[j * 3] * k, fwd = acc[j * 3 + 1] * k, h = acc[j * 3 + 2] * k;
       this.project(px + lat * sinH + fwd * cosH, py + fwd * sinH - lat * cosH, z + h);
       this.sx[j] = this.X; this.sy[j] = this.Y;
-      if (h > top) top = h;
+      x0 = Math.min(x0, this.X); y0 = Math.min(y0, this.Y);
+      x1 = Math.max(x1, this.X); y1 = Math.max(y1, this.Y);
     }
-    p.top = top;
-    ctx.globalAlpha = tr.opacity;
-    // Ground shadow and, for fall candidates, a pulsing ring.
-    this.project(px, py, z);
-    const fx = this.X, fy = this.Y;
-    const radius = (pet ? 0.3 : 0.38) * k * this.sc;
-    ctx.fillStyle = "#000"; ctx.globalAlpha = tr.opacity * 0.28;
-    ctx.beginPath(); ctx.ellipse(fx, fy, radius * 0.8, radius * 0.8 * PITCH_SIN, 0, 0, TAU); ctx.fill();
     if (tr.fallState) {
+      this.project(px, py, z);
       const pulse = this.reduceMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.time * 4.5);
       const confirmed = tr.fallState === "confirmed";
       ctx.globalAlpha = tr.opacity * (confirmed ? 0.9 : 0.2 + 0.7 * pulse);
       ctx.strokeStyle = confirmed ? th.bad : p.color; ctx.lineWidth = 3;
+      const radius = (pet ? 0.3 : 0.38) * k * this.sc;
       const r = radius * (1.1 + (confirmed ? 0 : 0.35 * pulse));
-      ctx.beginPath(); ctx.ellipse(fx, fy, r, r * PITCH_SIN, 0, 0, TAU); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(this.X, this.Y, r, r * PITCH_SIN, 0, 0, TAU); ctx.stroke();
     }
     ctx.globalAlpha = tr.opacity;
-    // Bones on a dark halo so the skeleton reads on any floor tint.
+    // Light edging keeps the pose legible over the floor tint.
     const bones = pet ? PET_BONES : HUMAN_BONES;
     ctx.beginPath();
     for (let i = 0; i < bones.length; i += 2) {
       ctx.moveTo(this.sx[bones[i]], this.sy[bones[i]]);
       ctx.lineTo(this.sx[bones[i + 1]], this.sy[bones[i + 1]]);
     }
-    const lw = Math.max(2, 0.045 * this.sc * k);
-    ctx.strokeStyle = "rgba(0,0,0,.45)"; ctx.lineWidth = lw + 2.5; ctx.stroke();
+    const lw = clamp((pet ? 0.075 : 0.11) * this.sc, 4, 18) * k;
+    const outline = Math.max(1, lw * 0.2);
+    ctx.strokeStyle = "rgba(255,252,245,.9)"; ctx.lineWidth = lw + 2 * outline; ctx.stroke();
     ctx.strokeStyle = p.color; ctx.lineWidth = lw; ctx.stroke();
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    for (let j = 0; j < n; j++) { ctx.moveTo(this.sx[j] + lw * 0.8, this.sy[j]); ctx.arc(this.sx[j], this.sy[j], lw * 0.8, 0, TAU); }
-    ctx.fill();
-    // Head.
+
+    // Offset the highlight towards the light source to shade the head sphere.
     const hx = pet ? this.sx[2] : (this.sx[2] + this.sx[3] + this.sx[4] + this.sx[5]) / 4;
     const hy = pet ? this.sy[2] : (this.sy[2] + this.sy[3] + this.sy[4] + this.sy[5]) / 4;
-    ctx.beginPath(); ctx.arc(hx, hy, (pet ? 0.05 : 0.105) * k * this.sc, 0, TAU);
-    ctx.fillStyle = p.color; ctx.globalAlpha = tr.opacity * 0.35; ctx.fill();
-    ctx.globalAlpha = tr.opacity; ctx.strokeStyle = p.color; ctx.lineWidth = Math.max(1.5, lw * 0.7); ctx.stroke();
+    const r = Math.max(pet ? 2.5 : 3, (pet ? 0.07 : 0.12) * this.sc) * k;
+    ctx.beginPath(); ctx.arc(hx, hy, r, 0, TAU);
+    ctx.fillStyle = p.color; ctx.fill();
+    const light = ctx.createRadialGradient(hx - r * 0.35, hy - r * 0.4, 0, hx, hy, r);
+    light.addColorStop(0, "rgba(255,255,255,.85)");
+    light.addColorStop(0.6, "rgba(255,255,255,0)");
+    light.addColorStop(1, "rgba(0,0,0,.35)");
+    ctx.fillStyle = light; ctx.fill();
+    ctx.strokeStyle = "rgba(255,252,245,.9)"; ctx.lineWidth = outline; ctx.stroke();
     ctx.globalAlpha = 1;
+    p.bodyBox = growBox({
+      x0: Math.min(x0, hx - r), y0: Math.min(y0, hy - r),
+      x1: Math.max(x1, hx + r), y1: Math.max(y1, hy + r),
+    }, (lw / 2) + outline);
   }
 
-  // Labels sit on top of everything and stack upwards when they would overlap.
+  roomLabelCandidates(room) {
+    const { x0, y0, x1, y1 } = room.labelBox;
+    const half = room.labelWidth / 2, height = 8;
+    const c = Math.abs(this.cos), s = Math.abs(this.sin);
+    // Invert the projection to leave room for a horizontal badge inside each edge.
+    const insetX = Math.min((x1 - x0) / 4, WALL_THICKNESS / 2 + (c * half + s * height / PITCH_SIN) / this.sc);
+    const insetY = Math.min((y1 - y0) / 4, WALL_THICKNESS / 2 + (s * half + c * height / PITCH_SIN) / this.sc);
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const left = x0 + insetX, right = x1 - insetX, top = y0 + insetY, bottom = y1 - insetY;
+    const anchors = [
+      ["centre", cx, cy], ["top", cx, top], ["bottom", cx, bottom],
+      ["left", left, cy], ["right", right, cy],
+      ["top-left", left, top], ["top-right", right, top],
+      ["bottom-left", left, bottom], ["bottom-right", right, bottom],
+    ];
+    return anchors.map(([slot, x, y]) => {
+      this.project(x, y, room.zOff);
+      return {
+        slot, x: this.X, y: this.Y,
+        box: { x0: this.X - half, x1: this.X + half, y0: this.Y - height, y1: this.Y + height },
+      };
+    });
+  }
+
+  // Draw badges after geometry, using projected bounds in CSS pixels.
   drawLabels() {
-    const ctx = this.ctx, th = this.theme, boxes = this.labels;
-    let placed = 0;
+    const ctx = this.ctx, th = this.theme;
+    const viewport = { x0: 4, y0: 4, x1: this.w - 4, y1: this.h - 4 };
+    const fits = (b) => b.x0 >= viewport.x0 && b.x1 <= viewport.x1 && b.y0 >= viewport.y0 && b.y1 <= viewport.y1;
+    const visible = this.items.filter((p) => p.kind === 1 && p.tr.opacity > 0.05 && overlapArea(p.bodyBox, viewport));
+    const placed = [];
     const pulse = this.reduceMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.time * 4.5);
     ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
-    for (let i = this.items.length - 1; i >= 0; i--) {
-      const p = this.items[i];
-      if (p.kind !== 1 || p.tr.opacity <= 0.05) continue;
-      const tr = p.tr, k = p.child ? CHILD_SCALE : 1;
-      this.project(p.room.plan_x + tr.x, p.room.plan_y + tr.y, p.room.zOff + (p.top ?? 1.5) + 0.12 * k);
-      const w = p.lw, x = this.X - w / 2;
-      let y = this.Y - LABEL_HEIGHT;
-      for (let tries = 0; tries < 6; tries++) {
-        let hit = false;
-        for (let b = 0; b < placed; b++) {
-          if (x < boxes[b * 4 + 2] && boxes[b * 4] < x + w && y < boxes[b * 4 + 3] && boxes[b * 4 + 1] < y + LABEL_HEIGHT) { hit = true; y = boxes[b * 4 + 1] - LABEL_HEIGHT - 2; break; }
-        }
-        if (!hit) break;
+    for (const p of visible.reverse()) {
+      const { tr, bodyBox } = p;
+      const w = Math.min(p.lw, viewport.x1 - viewport.x0);
+      if (w <= 14) continue;
+      const x0 = clamp((bodyBox.x0 + bodyBox.x1 - w) / 2, viewport.x0, viewport.x1 - w);
+      const x1 = x0 + w;
+      const above = bodyBox.y0 - 4;
+      let box = stackLabelBox({ x0, x1, y0: above - LABEL_HEIGHT, y1: above }, placed, 3, -1);
+      if (!fits(box)) {
+        const below = bodyBox.y1 + 4;
+        box = stackLabelBox({ x0, x1, y0: below, y1: below + LABEL_HEIGHT }, placed, 3);
       }
-      if (placed < 15) { boxes[placed * 4] = x; boxes[placed * 4 + 1] = y; boxes[placed * 4 + 2] = x + w; boxes[placed * 4 + 3] = y + LABEL_HEIGHT; placed++; }
-      ctx.globalAlpha = tr.opacity * 0.88;
+      if (!fits(box)) continue;
+      placed.push(box);
+
+      const y = box.y0, x = (x0 + x1) / 2;
+      ctx.globalAlpha = tr.opacity * 0.94;
       ctx.fillStyle = th.panel;
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(x, y, w, LABEL_HEIGHT, 7); else ctx.rect(x, y, w, LABEL_HEIGHT);
+      if (ctx.roundRect) ctx.roundRect(x0, y, w, LABEL_HEIGHT, 7); else ctx.rect(x0, y, w, LABEL_HEIGHT);
       ctx.fill();
       ctx.globalAlpha = tr.opacity * (tr.fallState ? 0.4 + 0.6 * pulse : 0.8);
       ctx.strokeStyle = tr.fallState ? th.bad : p.color; ctx.lineWidth = tr.fallState ? 2 : 1.2; ctx.stroke();
       ctx.globalAlpha = tr.opacity; ctx.fillStyle = th.ink;
-      ctx.font = "600 11px system-ui, sans-serif"; ctx.fillText(p.title, this.X, y + 13);
-      ctx.fillStyle = th.muted; ctx.font = "10px system-ui, sans-serif"; ctx.fillText(p.detail, this.X, y + 25);
+      ctx.font = "600 11px system-ui, sans-serif"; ctx.fillText(p.title, x, y + 13, w - 14);
+      ctx.fillStyle = th.muted; ctx.font = "10px system-ui, sans-serif"; ctx.fillText(p.detail, x, y + 25, w - 14);
     }
-    ctx.globalAlpha = 1;
+
+    const obstacles = [...placed, ...visible.map((p) => p.bodyBox)];
+    const clear = (box) => obstacles.every((other) => !overlapArea(box, other));
+    ctx.globalAlpha = 1; ctx.textBaseline = "middle";
+    ctx.fillStyle = th.ink; ctx.strokeStyle = th.panel; ctx.lineWidth = 3;
+    ctx.textAlign = "left"; ctx.font = "700 12px system-ui, sans-serif";
+    for (const info of this.floorsInfo) {
+      if (!info.name) continue;
+      this.project(info.x, info.y + 0.5, info.zOff);
+      const x = this.X, y = this.Y + 6;
+      const box = { x0: x - 2, x1: x + ctx.measureText(info.name).width + 2, y0: y - 9, y1: y + 9 };
+      if (!clear(box)) continue;
+      ctx.strokeText(info.name, x, y); ctx.fillText(info.name, x, y);
+      obstacles.push(box);
+    }
+    ctx.textAlign = "center"; ctx.font = ROOM_LABEL_FONT;
+    for (const room of this.rooms) {
+      const slots = this.roomLabelCandidates(room).filter((slot) => fits(slot.box) && clear(slot.box));
+      if (!slots.length) continue;
+      const best = chooseRoomLabelSlot(slots, obstacles, this.roomLabelSlots.get(room.id));
+      this.roomLabelSlots.set(room.id, best.slot);
+      ctx.strokeText(room.name, best.x, best.y); ctx.fillText(room.name, best.x, best.y);
+      obstacles.push(best.box);
+    }
   }
 }
 
