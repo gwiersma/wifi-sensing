@@ -147,3 +147,59 @@ def test_room_without_live_links_loses_presence(tmp_path):
         t += STEP_S
     s = rt.state(t, None)
     assert s["presence"] is False and s["count"] == 0 and s["occupancy"] is None
+
+
+# ---------------------------------------------------------------- learning from the user's own room
+from fastapi.testclient import TestClient
+
+from wifisense.occupancy import HOME_WEIGHT, HomeSamples
+from wifisense.web import Hub, create_app
+
+
+def test_home_samples_persist_and_shift_the_model(tmp_path):
+    path = tmp_path / "occupancy_samples.json"
+    hs = HomeSamples(path)
+    # in this room, a moderate disturbance means one person
+    for _ in range(40):
+        hs.add("room", [4.0, 8.0, 2.5], "one")
+    hs.save()
+    again = HomeSamples(path)
+    assert again.counts("room") == {"empty": 0, "one": 40, "several": 0}
+    m = again.model_for("room")
+    assert m is not None and m.w[-1] == HOME_WEIGHT
+    assert np.argmax(m.proba([4.0, 8.0, 2.5])) == 1
+    assert again.model_for("other") is None
+    again.clear("room")
+    assert HomeSamples(path).counts("room")["one"] == 0
+
+
+def test_broken_sample_file_is_ignored(tmp_path):
+    path = tmp_path / "occupancy_samples.json"
+    path.write_text("{not json")
+    assert HomeSamples(path).counts("room") == {"empty": 0, "one": 0, "several": 0}
+
+
+def test_recording_through_engine_and_api(tmp_path):
+    eng = make_engine(tmp_path, 2)
+    client = TestClient(create_app(eng, Hub()))
+    assert client.post("/api/occupancy/record", json={"room": "room", "label": "nope"}).status_code == 400
+    assert client.post("/api/occupancy/record", json={"room": "room", "label": "one", "duration": 20}).status_code == 200
+    rt = eng.rooms["room"]
+    t = 100.0
+    for _ in range(60):                       # 30 s of ticks at 2 Hz; recording lasts 20 s
+        rt.occupancy_features = [2.0, 4.0, 1.0]
+        eng._update_occupancy_recording(t)
+        t += 0.5
+    assert eng.occupancy_recording is None
+    assert 9 <= eng.occupancy_samples.counts("room")["one"] <= 11     # one sample per 2 s
+    assert (tmp_path / "occupancy_samples.json").exists()
+    assert client.post("/api/occupancy/clear", json={"room": "room"}).status_code == 200
+    assert eng.occupancy_samples.counts("room")["one"] == 0
+
+
+def test_learning_only_for_two_node_rooms(tmp_path):
+    eng = make_engine(tmp_path, 4)
+    with pytest.raises(ValueError):
+        eng.start_occupancy_recording("room", "one")
+    st = eng.tick(100.0)
+    assert st["rooms"][0]["occupancy_learning"] is None

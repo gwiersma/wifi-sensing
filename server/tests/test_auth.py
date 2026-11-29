@@ -336,6 +336,8 @@ MATRIX = {
     ("POST", "/api/calibrate"): "admin",
     ("POST", "/api/training/record"): "admin",
     ("POST", "/api/training/clear"): "admin",
+    ("POST", "/api/occupancy/record"): "admin",
+    ("POST", "/api/occupancy/clear"): "admin",
     ("PUT", "/api/rooms/{room_id}/layout"): "admin",
     ("PUT", "/api/floors/{floor_id}/layout"): "admin",
     ("POST", "/api/rooms"): "admin",

@@ -22,7 +22,7 @@ from .sleep import BedState, update as sleep_update
 BED_MARGIN = 0.6   # m around a bed zone that still counts as in bed
 from .i18n import t as tr
 from .link import Baseline, Link, LinkScore
-from .occupancy import OccupancyEstimator, room_features
+from .occupancy import LABELS as OCCUPANCY_LABELS, HomeSamples, OccupancyEstimator, room_features
 from .posture import POSTURES, PostureFeatures, PostureModel, features_dict
 from .protocol import FeatureSample, Sample
 from .sources.radar import RadarStore, RadarTeacher, presence_evidence, vitals
@@ -682,6 +682,8 @@ class Engine:
         self._health_since: dict[tuple, float] = {}   # health condition -> first time seen
         self.node_ap: dict[str, str] = {}        # rx MAC -> BSSID of the AP it hears
         self.posture = PostureModel(self.data_dir / "posture_samples.json", k=self.det.knn_k)
+        self.occupancy_samples = HomeSamples(self.data_dir / "occupancy_samples.json")
+        self.occupancy_recording: dict | None = None
         self.radar = RadarStore(cfg)
         self.radar_teacher = RadarTeacher(self.data_dir / "radar_samples.json")
         self.calibration: dict | None = None
@@ -1248,6 +1250,45 @@ class Engine:
     def clear_training(self) -> None:
         self.posture.clear()
 
+    # ------------------------------------------------- occupancy (2-node rooms)
+    def start_occupancy_recording(self, room_id: str, label: str, duration_s: float = 120.0) -> None:
+        """Record labelled empty/one/several samples in a two-node room (see occupancy.py)."""
+        if label not in OCCUPANCY_LABELS:
+            raise ValueError(f"Unknown occupancy label {label!r}")
+        room = self.cfg.room(room_id)
+        if room is None:
+            raise ValueError(f"Unknown room {room_id!r}")
+        with self.lock:
+            rt = self.rooms.get(room.id)
+            if rt is None or not rt.sparse() or rt.uses_floor():
+                raise ValueError("Occupancy learning is for rooms with two nodes")
+            self.occupancy_recording = {"room": room.id, "label": label, "duration": duration_s,
+                                        "until": None, "n": 0}
+
+    def clear_occupancy_samples(self, room_id: str) -> None:
+        with self.lock:
+            self.occupancy_samples.clear(room_id)
+
+    def _update_occupancy_recording(self, now: float) -> None:
+        rec = self.occupancy_recording
+        if rec is None:
+            return
+        if rec["until"] is None:
+            rec["until"], rec["next"] = now + rec["duration"], now
+        rt = self.rooms.get(rec["room"])
+        if now >= rec["until"] or rt is None:
+            self.occupancy_recording = None
+            try:
+                self.occupancy_samples.save()
+            except OSError as e:
+                log.warning("Could not save occupancy samples: %s", e)
+            log.info("Occupancy recording '%s' in %s complete: %d samples", rec["label"], rec["room"], rec["n"])
+            return
+        if now >= rec["next"] and rt.occupancy_features is not None:
+            rec["next"] = now + 2.0
+            self.occupancy_samples.add(rt.room.id, rt.occupancy_features, rec["label"])
+            rec["n"] += 1
+
     # ---------------------------------------------------------------- tick
     def tick(self, now: float | None = None) -> dict:
         now = time.monotonic() if now is None else now
@@ -1285,6 +1326,7 @@ class Engine:
             self._finish_calibration()
 
         for rt in self.rooms.values():
+            rt.occupancy.model = self.occupancy_samples.model_for(rt.room.id)
             if not (rt.uses_floor() and rt.room.floor in self._floor_names()):
                 rt.process(now, scores, self.posture, calibrating, self.links)
         self._sync_floor_runtimes()
@@ -1306,6 +1348,9 @@ class Engine:
                 if rt.room.radar and rt.room.radar.teacher:
                     self.radar_teacher.step(rt.room, self.radar.reading(rt.room.id), rt.tracks,
                                             self.posture, now)
+
+        if not calibrating:
+            self._update_occupancy_recording(now)
 
         if self.recording:
             rec = self.recording
@@ -1408,7 +1453,14 @@ class Engine:
         positions = self.cfg.all_positions()
         names = {mac: entries[0][1].id for mac, entries in positions.items()}
         rooms = [rt.state(now, self.sim_truth.get(rt.room.id)) for rt in self.rooms.values()]
+        orec = self.occupancy_recording
         for r, rt in zip(rooms, self.rooms.values()):
+            r["occupancy_learning"] = None if not rt.sparse() or rt.uses_floor() else {
+                "counts": self.occupancy_samples.counts(rt.room.id),
+                "recording": orec["label"] if orec and orec["room"] == rt.room.id else None,
+                "remaining": (max(0.0, round(orec["until"] - now)) if orec["until"] is not None else orec["duration"])
+                if orec and orec["room"] == rt.room.id else 0,
+            }
             r.update(self._radar_state(rt))
             r["last_calibration"] = self._last_calibrated.get(r["id"])
             r["warnings"] = r["warnings"] + self._channel_warnings(rt.positions, "")

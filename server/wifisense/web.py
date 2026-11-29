@@ -26,6 +26,16 @@ class CalibrateReq(BaseModel):
     room: str | None = None      # None applies to all rooms.
 
 
+class OccupancyRecordReq(BaseModel):
+    room: str
+    label: str
+    duration: float = 120.0
+
+
+class OccupancyClearReq(BaseModel):
+    room: str
+
+
 class RecordReq(BaseModel):
     label: str
     duration: float = 15.0
@@ -167,6 +177,19 @@ def create_app(engine: Engine, hub: Hub, auth: AuthManager | None = None) -> Fas
             engine.start_recording(req.label, max(3.0, min(req.duration, 120.0)), req.room)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+        return {"ok": True}
+
+    @app.post("/api/occupancy/record")
+    async def occupancy_record(req: OccupancyRecordReq):
+        try:
+            engine.start_occupancy_recording(req.room, req.label, max(20.0, min(req.duration, 600.0)))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"ok": True}
+
+    @app.post("/api/occupancy/clear")
+    async def occupancy_clear(req: OccupancyClearReq):
+        engine.clear_occupancy_samples(req.room)
         return {"ok": True}
 
     @app.post("/api/training/clear")
