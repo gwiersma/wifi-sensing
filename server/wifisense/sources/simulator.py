@@ -292,7 +292,7 @@ class Simulator:
         vert = 1.0 if lo <= h <= hi else float(np.exp(-((h - hi if h > hi else lo - h) / 0.2) ** 2))
         return float(horiz * vert)
 
-    def sample(self, a: Node, b: Node, persons: list[SimPerson], now: float = 0.0) -> bytes:
+    def sample(self, a: Node, b: Node, persons: list[SimPerson], now: float = 0.0, flags: int = 0) -> bytes:
         prof, rssi0 = self._base(a.mac, b.mac)
         r = self.rng
         amp = prof.copy()
@@ -325,7 +325,7 @@ class Simulator:
         iq = np.empty(N_SUB * 2)
         iq[0::2] = amp * np.sin(ph)   # imag
         iq[1::2] = amp * np.cos(ph)   # real
-        return build_packet(a.mac, b.mac, int(np.clip(rssi, -100, -10)), np.round(iq).clip(-127, 127))
+        return build_packet(a.mac, b.mac, int(np.clip(rssi, -100, -10)), np.round(iq).clip(-127, 127), flags=flags)
 
     def _receive(self, packet: bytes, now: float) -> None:
         s = parse_packet(packet, now)
@@ -360,6 +360,17 @@ class Simulator:
                 for b in nodes:
                     if a is not b:
                         packet = self.sample(a, b, persons, now)
+                        if self.cfg.sources.simulator.features:
+                            self._summarize(packet, now)
+                        else:
+                            self.datagram_sink(packet, now)
+            ap = room.access_point
+            if ap is not None and ap.mac.startswith(SIM_MAC_PREFIX):
+                # the router answers the nodes' pings: extra AP -> node links (~10 Hz)
+                self._ap_tick = getattr(self, "_ap_tick", 0) + 1
+                if self._ap_tick % 2 == 0:
+                    for b in nodes:
+                        packet = self.sample(ap, b, persons, now, flags=1)
                         if self.cfg.sources.simulator.features:
                             self._summarize(packet, now)
                         else:

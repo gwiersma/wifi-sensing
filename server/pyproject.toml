@@ -30,4 +30,4 @@ build-backend = "setuptools.build_meta"
 include = ["wifisense*"]
 
 [tool.setuptools.package-data]
-wifisense = ["static/*"]
+wifisense = ["static/*", "occupancy_model.json"]

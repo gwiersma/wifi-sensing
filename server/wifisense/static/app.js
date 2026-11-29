@@ -540,10 +540,20 @@ function renderRoomCard() {
       <div class="stat"><b>${r.zones.filter((z) => z.occupied).length}/${r.zones.length}</b><span>${th("zonesOccupied")}</span></div>
       <div class="stat stat-breathing" ${breathingTitle(r)}><b>${lungs}${esc(bpm(r.breathing_bpm))}</b><span>${th("breathing")}</span></div>
     </div>
+    ${occupancyHint(r)}
     ${hasBreathing(r) ? `<p class="hint breathing-hint">${th("breathingHint")}</p>` : ""}
     ${r.possible_fall ? `<div class="fall-inline" role="status"><b>${th("possibleFall")}</b>${resetFallButton(r)}</div>` : ""}
     <div class="persons">${persons}</div>
     ${sleepCards(r)}`);
+}
+
+// Two-node rooms: the empty/one/several estimate (see occupancy.py).
+function occupancyHint(room) {
+  const o = room.occupancy;
+  if (!o) return "";
+  return `<p class="hint occupancy-hint">${th("occupancyEstimate", {
+    value: t(`occupancy.${o.class}`), percent: Math.round(o.confidence * 100),
+  })}</p>`;
 }
 
 // ---------------------------------------------------------------- breathing

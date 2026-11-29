@@ -533,6 +533,34 @@ Simulatieresultaten for one ruimte with 6 nodes
   Real-world accuracy is unverified. Nodes at three heights help children.
 - Echte huizen verschillen van simulatie. Please share results from the test plan.
 
+## Twee nodes per ruimte
+
+Twee nodes geven een ruimte één meetlijn. Tomografie kan mensen op één lijn niet
+plaatsen of twee mensen daarop uit elkaar houden. Een ruimte met twee nodes (of een
+verdieping in vloermodus met twee nodes) krijgt daarom ook een **bezettingsschatting**:
+
+- de totale verstoring van de ruimte (gemiddelde en maximale linkscore, beweging) wordt
+  elke 2 s vergeleken met een referentietabel (`occupancy_model.json`);
+- de laatste minuut beslist: `empty`, `one` of `several` (twee of meer);
+- `several` zet het aantal personen op minstens 2, en `one`/`several` telt als bewijs
+  voor aanwezigheid.
+
+De state bevat per ruimte `occupancy: {class, confidence, probabilities}`; de
+ruimtekaart toont het als schatting. Drie of meer personen zijn niet te onderscheiden van twee. De afweging: iets vaker
+onterecht "2+" bij één persoon, in ruil voor überhaupt zien dat er twee mensen zijn.
+
+| 2 nodes + router, onbekende simulatieruns | zonder schatting | met schatting |
+|---|---|---|
+| aanwezigheid correct | 84 % | 85 % |
+| aantal correct, leeg | 97 % | 91 % |
+| aantal correct, 1 persoon | 81 % | 73 % |
+| aantal correct, 2+ personen (als "minstens 2") | 0 % | 62 % |
+| klasse correct (leeg / één / meerdere) | – | 91 % / 78 % / 81 % |
+
+Alleen simulatie; echte huizen wijken af. Maak of vergroot de tabel met
+`python -m wifisense.occupancy_train` en meet hem met `--evaluate`. Posities,
+houding en een exact aantal vragen 3 of meer nodes.
+
 ## Minder nodes: vloermodus
 
 In plaats van 3–4 nodes per ruimte you can sense a **whole verdieping** with a few nodes.
