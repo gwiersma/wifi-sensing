@@ -316,6 +316,68 @@ class OTA(BaseModel):
         return self
 
 
+class ApiToken(BaseModel):
+    """A static bearer token for scripts. The token itself never appears in repr or logs."""
+
+    name: str = Field(min_length=1, max_length=64)
+    token: str = Field(repr=False, min_length=32, max_length=256, pattern=r"^[\x21-\x7e]+$")
+    role: Literal["viewer", "admin"] = "viewer"
+
+
+class Oidc(BaseModel):
+    issuer: str = ""
+    client_id: str = ""
+    client_secret: str = Field(default="", repr=False)   # or env WIFISENSE_OIDC_CLIENT_SECRET
+    scopes: list[str] = Field(default_factory=lambda: ["openid", "profile", "email", "groups"])
+    token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic"
+    groups_claim: str = "groups"
+    # Admins: members of allowed_groups or listed in allowed_emails.
+    allowed_groups: list[str] = Field(default_factory=list)
+    allowed_emails: list[str] = Field(default_factory=list)
+    # Read-only users.
+    viewer_groups: list[str] = Field(default_factory=list)
+    viewer_emails: list[str] = Field(default_factory=list)
+    # Role for a signed-in user who matches none of the lists. "none" denies access.
+    default_role: Literal["none", "viewer", "admin"] = "none"
+    timeout_s: float = Field(10.0, gt=0, le=60)
+
+
+class Auth(BaseModel):
+    mode: Literal["none", "oidc"] = "none"
+    oidc: Oidc = Oidc()
+    session_secret: str = Field(default="", repr=False)  # or env WIFISENSE_SESSION_SECRET; else generated in data_dir
+    session_max_age_s: int = Field(12 * 3600, ge=300, le=30 * 24 * 3600)
+    public_base_url: str = ""          # e.g. https://wifisense.example.com (redirect URI = <this>/auth/callback)
+    trust_proxy: bool = False          # honour X-Forwarded-Proto/Host from a reverse proxy
+    api_tokens: list[ApiToken] = Field(default_factory=list)
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _base_url(cls, v: str) -> str:
+        v = v.strip().rstrip("/")
+        if v and not re.fullmatch(r"https?://[^/\s?#@]+(/[^\s?#]*)?", v):
+            raise ValueError("public_base_url must be an absolute http(s) URL without query or fragment")
+        return v
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.mode != "oidc":
+            return self
+        o = self.oidc
+        if not o.issuer.startswith(("https://", "http://")) or not o.client_id:
+            raise ValueError("auth.mode oidc requires auth.oidc.issuer (an http(s) URL) and auth.oidc.client_id")
+        if "openid" not in o.scopes:
+            raise ValueError("auth.oidc.scopes must include 'openid'")
+        if not self.public_base_url:
+            raise ValueError("auth.mode oidc requires auth.public_base_url (the redirect URI is <public_base_url>/auth/callback)")
+        if self.session_secret and len(self.session_secret) < 32:
+            raise ValueError("auth.session_secret must be at least 32 characters")
+        tokens = [t.token for t in self.api_tokens]
+        if len(set(tokens)) != len(tokens):
+            raise ValueError("auth.api_tokens must be unique")
+        return self
+
+
 class Config(BaseModel):
     floors: list[Floor] = Field(default_factory=list)
     rooms: list[Room] = Field(default_factory=list)
@@ -325,6 +387,7 @@ class Config(BaseModel):
     mqtt: Mqtt = Mqtt()
     web: Web = Web()
     ota: OTA = OTA()
+    auth: Auth = Auth()
     data_dir: str = "/data"
     language: Literal["en", "nl"] = "en"   # Language of Home Assistant entities and suggested zones
     _rooms_configured: bool = PrivateAttr(default=False)
@@ -409,6 +472,10 @@ def _apply_env(cfg: dict) -> dict:
     for key in ("admin_token", "node_token"):
         if token := env.get(f"WIFISENSE_OTA_{key.upper()}"):
             cfg.setdefault("ota", {})[key] = token
+    if secret := env.get("WIFISENSE_OIDC_CLIENT_SECRET"):
+        cfg.setdefault("auth", {}).setdefault("oidc", {})["client_secret"] = secret
+    if secret := env.get("WIFISENSE_SESSION_SECRET"):
+        cfg.setdefault("auth", {})["session_secret"] = secret
     return cfg
 
 
