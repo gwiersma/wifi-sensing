@@ -541,6 +541,7 @@ function renderRoomCard() {
       <div class="stat stat-breathing" ${breathingTitle(r)}><b>${lungs}${esc(bpm(r.breathing_bpm))}</b><span>${th("breathing")}</span></div>
     </div>
     ${occupancyHint(r)}
+    ${occupancyLearning(r)}
     ${hasBreathing(r) ? `<p class="hint breathing-hint">${th("breathingHint")}</p>` : ""}
     ${r.possible_fall ? `<div class="fall-inline" role="status"><b>${th("possibleFall")}</b>${resetFallButton(r)}</div>` : ""}
     <div class="persons">${persons}</div>
@@ -570,6 +571,25 @@ const statusPill = (r) => {
 // Occupied, but (some of) the people have no position: two nodes, or someone still.
 const unlocatedCount = (r) => r.presence
   ? Math.max(0, r.count - r.persons.filter((p) => !unconfirmed(p) && p.body_class !== "pet").length) : 0;
+
+// Two-node rooms: teach the estimate with labelled recordings from this room.
+function occupancyLearning(room) {
+  const l = room.occupancy_learning;
+  if (!l) return "";
+  const c = l.counts;
+  const buttons = ["empty", "one", "several"].map((label) =>
+    `<button type="button" class="small" data-occ-record="${esc(label)}" data-room-id="${esc(room.id)}" ${l.recording ? "disabled" : ""}>${th(`occupancyLabel.${label}`)}</button>`).join("");
+  const status = l.recording
+    ? th("occupancyRecording", { label: t(`occupancyLabel.${l.recording}`), seconds: l.remaining })
+    : th("occupancySamples", { empty: c.empty, one: c.one, several: c.several });
+  const total = c.empty + c.one + c.several;
+  const open = ui.occupancyLearnOpen?.has(room.id) ? "open" : "";
+  return `<details class="occupancy-learning" data-occ-details="${esc(room.id)}" ${open}><summary>${th("occupancyLearnTitle")}</summary>
+    <p class="hint">${th("occupancyLearnHint")}</p>
+    <div class="row">${buttons}</div>
+    <p class="meta">${status}${total && !l.recording ? ` <button type="button" class="link" data-occ-clear="${esc(room.id)}">${th("occupancyClear")}</button>` : ""}</p>
+  </details>`;
+}
 
 // ---------------------------------------------------------------- breathing
 const bpm = (v) => v == null ? "–" : t("perMinute", { value: fmt(v) });
@@ -1063,8 +1083,23 @@ document.addEventListener("click", (e) => {
   if (reset && !reset.disabled) void resetFall(reset.dataset.resetFall);
   const show = e.target.closest("[data-show-fall]");
   if (show) showFall(show.dataset.showFall);
+  const occ = e.target.closest("[data-occ-record]");
+  if (occ && !occ.disabled) {
+    api("POST", "api/occupancy/record", { room: occ.dataset.roomId, label: occ.dataset.occRecord, duration: 120 }).catch(alertErr);
+  }
+  const occClear = e.target.closest("[data-occ-clear]");
+  if (occClear && confirm(t("occupancyClearConfirm"))) {
+    api("POST", "api/occupancy/clear", { room: occClear.dataset.occClear }).catch(alertErr);
+  }
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
+// The room panel re-renders on every update: remember which "Teach this room" blocks are open.
+document.addEventListener("toggle", (e) => {
+  const d = e.target.closest?.("[data-occ-details]");
+  if (!d) return;
+  ui.occupancyLearnOpen ??= new Set();
+  if (d.open) ui.occupancyLearnOpen.add(d.dataset.occDetails); else ui.occupancyLearnOpen.delete(d.dataset.occDetails);
+}, true);
 mapView.onChange = () => {
   if (mapView.gridVisible) renderMeterGrid(true);
   skeletons.labelK = mapView.labelK;

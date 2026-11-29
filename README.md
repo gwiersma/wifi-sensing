@@ -574,6 +574,11 @@ false "2+" calls for one person, in exchange for seeing that two people are ther
 | count correct, 2+ people (as "at least 2") | 0 % | 62 % |
 | class correct (empty / one / several) | – | 91 % / 78 % / 81 % |
 
+**Teach your own room**: in the room card, *Teach this room* records 2 minutes of the
+room's numbers labelled *Empty*, *1 person* or *2+ people* (stored locally in
+`occupancy_samples.json`). Recordings from your room count four times as much as
+simulator rows, so a few of each adapt the estimate to your home.
+
 Simulation only; real homes will differ. Regenerate or extend the table with
 `python -m wifisense.occupancy_train`, and score it with `--evaluate`. Positions,
 posture and an exact count need 3 or more nodes.

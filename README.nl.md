@@ -564,6 +564,11 @@ onterecht "2+" bij één persoon, in ruil voor überhaupt zien dat er twee mense
 | aantal correct, 2+ personen (als "minstens 2") | 0 % | 62 % |
 | klasse correct (leeg / één / meerdere) | – | 91 % / 78 % / 81 % |
 
+**Leer je eigen kamer**: in de ruimtekaart neemt *Leer deze kamer* 2 minuten de
+getallen van de ruimte op met het label *Leeg*, *1 persoon* of *2+ personen* (lokaal
+opgeslagen in `occupancy_samples.json`). Opnames uit je eigen kamer tellen vier keer
+zo zwaar als simulatierijen, dus een paar van elk passen de schatting aan je huis aan.
+
 Alleen simulatie; echte huizen wijken af. Maak of vergroot de tabel met
 `python -m wifisense.occupancy_train` en meet hem met `--evaluate`. Posities,
 houding en een exact aantal vragen 3 of meer nodes.
