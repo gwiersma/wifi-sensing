@@ -2,6 +2,11 @@
 
 > 🇳🇱 Nederlands: [README.nl.md](README.nl.md)
 
+> [!WARNING]
+> **Work in progress: not yet tested in a real home.** Everything here was developed and measured against the built-in **simulator**. Firmware builds and the server's tests pass, but no real ESP32 deployment has been validated yet. Accuracy figures in this README are simulation results.
+>
+> Don't rely on it for safety, health or security purposes. Field-test reports via [docs/TESTPLAN.md](docs/TESTPLAN.md) are very welcome.
+
 Camera-free presence detection for Home Assistant using WiFi **Channel State
 Information (CSI)** from cheap ESP32 boards. It detects **people per room**,
 their **position** and an estimated **posture** (walking / standing / sitting /
@@ -18,10 +23,7 @@ lying), across **multiple rooms and floors**.
  in monitor mode (RSSI)          └───────────────────────────────┘
 ```
 
-**Status:** early, works well in simulation and is ready for field testing.
-Expect presence to be solid and counting/posture to be estimates; see
-[honest expectations](#honest-expectations) and the
-[real-world test plan](docs/TESTPLAN.md).
+**Status:** work in progress. It works in simulation and is ready for its first field tests, but is untested in real homes. In simulation, presence is solid while counting, posture and adult/child/pet are estimates. See [honest expectations](#honest-expectations) and the [real-world test plan](docs/TESTPLAN.md).
 
 ## How it works
 
