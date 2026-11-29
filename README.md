@@ -455,6 +455,22 @@ Simulation results for one room with 6 nodes
   Real-world accuracy is unverified. Nodes at three heights help children.
 - Real homes differ from simulation. Please share results from the test plan.
 
+## Hardware requirements (server)
+
+The server is light. Measure your own setup with `python -m wifisense.bench`.
+
+Example: 3 rooms × 4 nodes at 20 Hz with 3 people, on a desktop x86 core:
+
+| node firmware | `performance` | packets/s | CPU of one core | memory |
+|---|---|---|---|---|
+| raw CSI (`WS_SEND_RAW`) | normal | 720 | 4.2 % | ~95 MB |
+| feature packets (default) | normal | 72 | 1.5 % | ~90 MB |
+| feature packets | `low` | 72 | 0.9 % | ~75 MB |
+
+These figures are for the detection engine alone. The running server adds the web UI and MQTT, roughly another 30–40 MB of memory.
+
+A Raspberry Pi Zero 2 W / Pi 3 core is roughly 7× slower, which puts the defaults at ~10 % of one core there. `performance: low` uses fewer state updates (2/s), checks breathing every 3 s, and uses a coarser grid (0.3 m). It keeps presence, count, position and breathing accuracy; posture drops a few points (62 → 56 % in simulation).
+
 ## Using a Linux WiFi adapter
 
 A spare adapter that supports monitor mode can act as an extra receiver

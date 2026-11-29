@@ -7,6 +7,7 @@
 # makes standing / sitting / lying distinguishable.
 
 language: en            # en | nl - Home Assistant entity names and zone suggestions
+performance: normal     # normal | low (Raspberry Pi Zero 2 W / Pi 3 class hosts)
 
 ota:
   enabled: false

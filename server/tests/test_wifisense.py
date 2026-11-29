@@ -688,3 +688,19 @@ def test_body_memory_keeps_class_for_returning_track():
     mem.remember(1.0, 1.0, "pet", 0.95, now=10.0)
     mem.clear()
     assert mem.recall(1.0, 1.0, now=11.0) is None
+
+
+# ------------------------------------------------------------ performance
+def test_low_performance_profile_defaults():
+    cfg = Config.model_validate({"performance": "low", "rooms": [{"name": "A"}, {"name": "B", "cell_size": 0.2}],
+                                 "detection": {"tick_hz": 3.0}})
+    assert cfg.detection.tick_hz == 3.0                  # explicit setting wins
+    assert cfg.detection.breathing_interval_s == 3.0
+    assert cfg.room("a").cell_size == 0.3 and cfg.room("b").cell_size == 0.2
+    assert Config.model_validate({}).detection.tick_hz == 4.0
+
+
+def test_bench_smoke():
+    from wifisense.bench import run
+    r = run(rooms=1, nodes=4, duration=8, people=1, profile=False)
+    assert r["packets_per_s"] > 0 and r["cpu_percent_of_one_core"] > 0 and r["peak_rss_mb"] > 0
