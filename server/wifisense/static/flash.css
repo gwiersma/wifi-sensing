@@ -23,6 +23,8 @@
 .installer details label { margin-top: 1rem; }
 .installer summary { cursor: pointer; }
 .installer p { margin: .75rem 0; }
+.installer #ap-buttons { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0; padding: 0; list-style: none; }
+.installer #ap-buttons button { font-family: monospace; cursor: pointer; }
 .installer progress { width: 100%; margin-top: 1rem; accent-color: var(--accent); }
 .installer #flash-status:empty { display: none; }
 .installer #flash-status[data-error] { color: var(--bad); }

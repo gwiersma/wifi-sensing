@@ -623,6 +623,8 @@ class Engine:
         self.lock = threading.RLock()
         self.links: dict[tuple[str, str], Link] = {}
         self.node_seen: dict[str, float] = {}
+        self.node_channel: dict[str, int] = {}   # rx MAC -> last reported WiFi channel
+        self.node_ap: dict[str, str] = {}        # rx MAC -> BSSID of the AP it hears
         self.posture = PostureModel(self.data_dir / "posture_samples.json", k=self.det.knn_k)
         self.radar = RadarStore(cfg)
         self.radar_teacher = RadarTeacher(self.data_dir / "radar_samples.json")
@@ -1023,6 +1025,10 @@ class Engine:
                 log.info("New link %s -> %s (%d subcarriers)", s.tx, s.rx, width)
             link.add(s)
             self.node_seen[s.rx] = s.t
+            if s.channel:
+                self.node_channel[s.rx] = s.channel
+            if s.from_ap:
+                self.node_ap[s.rx] = s.tx
             if not s.from_ap:
                 self.node_seen[s.tx] = s.t
 
@@ -1238,6 +1244,18 @@ class Engine:
                       "teacher": self.radar_teacher.summary(room.id) if room.radar.teacher else None},
         }
 
+    def _channel_warnings(self, macs, scope: str) -> list[str]:
+        """Warn when nodes of one room/floor are on different channels or APs."""
+        lang = self.cfg.language
+        out = []
+        channels = sorted({self.node_channel[m] for m in macs if m in self.node_channel})
+        if len(channels) > 1:
+            out.append(tr(lang, f"warn.{scope}channels", channels=" / ".join(map(str, channels))))
+        aps = sorted({self.node_ap[m] for m in macs if m in self.node_ap})
+        if len(aps) > 1:
+            out.append(tr(lang, f"warn.{scope}aps", aps=" / ".join(aps)))
+        return out
+
     def _build_state(self, now: float, scores: dict) -> dict:
         positions = self.cfg.all_positions()
         names = {mac: entries[0][1].id for mac, entries in positions.items()}
@@ -1245,6 +1263,7 @@ class Engine:
         for r, rt in zip(rooms, self.rooms.values()):
             r.update(self._radar_state(rt))
             r["last_calibration"] = self._last_calibrated.get(r["id"])
+            r["warnings"] = r["warnings"] + self._channel_warnings(rt.positions, "")
 
         floors = []
         for f in self.cfg.floors:
@@ -1255,7 +1274,9 @@ class Engine:
                            "count": sum(r["count"] for r in fr),
                            "plan": f.plan.model_dump() if f.plan else None,
                            "nodes": [n.model_dump() for n in f.nodes],
-                           "floor_mode": f.id in self.floor_runtimes})
+                           "floor_mode": f.id in self.floor_runtimes,
+                           "warnings": self._channel_warnings([n.mac.lower() for n in f.nodes], "floor_")
+                           if f.id in self.floor_runtimes else []})
 
         links = []
         for (tx, rx), l in self.links.items():
@@ -1290,6 +1311,8 @@ class Engine:
             "floors": floors,
             "rooms": rooms,
             "online": online,
+            "nodes_meta": {m: {"channel": self.node_channel.get(m), "ap": self.node_ap.get(m)}
+                           for m in self.node_seen if m in self.node_channel or m in self.node_ap},
             "unknown_nodes": unknown,
             "links": links,
             "calibration": {
