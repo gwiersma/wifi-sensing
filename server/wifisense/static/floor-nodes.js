@@ -207,7 +207,7 @@ async function saveFloorNodes() {
   render();
   floorNodeStatus(t("saving"));
   try {
-    await api("PUT", `/api/floors/${encodeURIComponent(id)}/layout`, { nodes });
+    await api("PUT", `api/floors/${encodeURIComponent(id)}/layout`, { nodes });
     floorNodeEd.saved.set(id, { nodes, expires: Date.now() + 5000 });
     stopFloorNodes();
   } catch (err) {

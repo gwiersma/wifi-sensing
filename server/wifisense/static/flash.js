@@ -147,7 +147,7 @@ async function readBundle(target, file) {
     }
     json = await file.text();
   } else {
-    const response = await fetch(`/static/firmware-${target}.json`).catch(() => null);
+    const response = await fetch(`static/firmware-${target}.json`).catch(() => null);
     if (!response?.ok) {
       throw new InstallerError("flash.bundleUnavailable");
     }

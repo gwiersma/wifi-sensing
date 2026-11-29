@@ -57,7 +57,7 @@ const PLAN_TYPES = ["image/png", "image/jpeg", "image/svg+xml"];
 const MAX_PLAN_BYTES = 10 * 1024 * 1024;
 const planEd = { mode: null, points: [], floor: null, opacity: null, sizes: new Map() };
 
-const floorPlanUrl = (floor) => `/api/floors/${encodeURIComponent(floor.id)}/plan?v=${floor.plan.version}`;
+const floorPlanUrl = (floor) => `api/floors/${encodeURIComponent(floor.id)}/plan?v=${floor.plan.version}`;
 const hasPlanImage = (floor) => !!floor?.plan?.format;
 const planRound = (v, d = 3) => Number(v.toFixed(d));
 
@@ -171,7 +171,7 @@ function floorPlanPointer(e) {
   return true;
 }
 
-const floorUrl = (floor) => `/api/floors/${encodeURIComponent(floor.id)}`;
+const floorUrl = (floor) => `api/floors/${encodeURIComponent(floor.id)}`;
 
 async function savePlan(floor, statusKey, request) {
   if (floorControlsLocked()) return;
@@ -384,7 +384,7 @@ async function saveFloor(method, id, body) {
   editStatus("savingFloor", false, "#floor-status");
   render();
   try {
-    const saved = await api(method, id ? `/api/floors/${encodeURIComponent(id)}` : "/api/floors", body);
+    const saved = await api(method, id ? `api/floors/${encodeURIComponent(id)}` : "api/floors", body);
     floorEd.changes.set(id ?? saved.id, { saved: method === "DELETE" ? null : saved, expires: Date.now() + 5000 });
     if (method === "POST") {
       ui.floor = saved.id;
@@ -433,7 +433,7 @@ function initFloorEditor() {
 }
 
 const snap = (n) => Math.round(n * 10) / 10;
-const roomUrl = (id) => `/api/rooms/${encodeURIComponent(id)}`;
+const roomUrl = (id) => `api/rooms/${encodeURIComponent(id)}`;
 // Keep the zone flags when saving; omit them when unknown (private zones have none).
 const zoneData = ({ name, x, y, width, depth, allow_lying, bed }) => ({
   name, x, y, width, depth,
@@ -465,7 +465,7 @@ function storeZoneConfig(room) {
 
 async function loadZoneConfig() {
   try {
-    const { rooms } = await api("GET", "/api/rooms");
+    const { rooms } = await api("GET", "api/rooms");
     for (const room of rooms) storeZoneConfig(room);
     render();
   } catch { /* Flags stay unknown; saving keeps what the server has only when known. */ }
@@ -576,7 +576,7 @@ async function saveRoom(method, id, body, onSaved, endpoint) {
   editStatus("saving", false, status);
   render();
   try {
-    const url = id ? roomUrl(id) : "/api/rooms";
+    const url = id ? roomUrl(id) : "api/rooms";
     const saved = await api(method, endpoint ? `${url}/${endpoint}` : url, body);
     storeZoneConfig(saved);
     const key = saved.id ?? id;

@@ -51,7 +51,9 @@ function renderMarkup(el, html) {
 
 // ------------------------------------------------------------------ websocket
 function connect() {
-  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  const url = new URL("ws", document.baseURI);
+  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(url);
   ws.onopen = () => setConnection("live");
   ws.onclose = () => {
     setConnection("disconnected");
@@ -630,7 +632,7 @@ async function resetFall(id) {
   ui.resettingFall.add(id);
   render();
   try {
-    await api("POST", `/api/rooms/${encodeURIComponent(id)}/reset-fall`);
+    await api("POST", `api/rooms/${encodeURIComponent(id)}/reset-fall`);
   } catch (err) {
     alertErr(err);
   } finally {
@@ -913,14 +915,14 @@ for (const id of ["#opt-heat", "#opt-links", "#opt-truth", "#opt-nodes", "#opt-p
   el.addEventListener("change", () => { setPref(id, String(el.checked)); render(); });
 }
 
-$("#cal-room").addEventListener("click", () => api("POST", "/api/calibrate", { duration: 30, room: ui.room }).catch(alertErr));
-$("#cal-all").addEventListener("click", () => api("POST", "/api/calibrate", { duration: 30 }).catch(alertErr));
+$("#cal-room").addEventListener("click", () => api("POST", "api/calibrate", { duration: 30, room: ui.room }).catch(alertErr));
+$("#cal-all").addEventListener("click", () => api("POST", "api/calibrate", { duration: 30 }).catch(alertErr));
 $("#train-rec").addEventListener("click", () => {
   const label = $("#train-label").value;
-  api("POST", "/api/training/record", { label, duration: 15, room: ui.room }).catch(alertErr);
+  api("POST", "api/training/record", { label, duration: 15, room: ui.room }).catch(alertErr);
 });
 $("#train-clear").addEventListener("click", () => {
-  if (confirm(t("confirmClearTraining"))) api("POST", "/api/training/clear").catch(alertErr);
+  if (confirm(t("confirmClearTraining"))) api("POST", "api/training/clear").catch(alertErr);
 });
 
 function setLayoutBusy(busy) {
@@ -938,7 +940,7 @@ async function startLayout(room) {
   if (roomEd.busy || roomEd.drag) return false;
   setLayoutBusy(true);
   try {
-    const data = await api("GET", `/api/rooms/${encodeURIComponent(room.id)}/layout`);
+    const data = await api("GET", `api/rooms/${encodeURIComponent(room.id)}/layout`);
     if (ui.room !== room.id) return false;
     ui.editing = room.id;
     roomEd.drawing = false;
@@ -978,7 +980,7 @@ $(".side").addEventListener("click", async (e) => {
     finishDrag();
     setLayoutBusy(true);
     try {
-      await api("PUT", `/api/rooms/${encodeURIComponent(ui.editing)}/layout`, { nodes: ui.editNodes });
+      await api("PUT", `api/rooms/${encodeURIComponent(ui.editing)}/layout`, { nodes: ui.editNodes });
       closeLayout();
     } catch (err) {
       alertErr(err);
