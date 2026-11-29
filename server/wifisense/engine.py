@@ -218,7 +218,7 @@ class RoomRuntime:
         self.excluded_keys = [k for k in candidates if self._link_excluded(pos[k[0]], pos[k[1]])]
         self.keys = [k for k in candidates if k not in self.excluded_keys]
         self.ap_keys = self._ap_evidence_keys(scores, links)
-        evidence = self.keys + self.ap_keys
+        evidence_keys = self.keys + self.ap_keys
         segments = [((pos[a].x, pos[a].y), (pos[b].x, pos[b].y)) for a, b in self.keys]
         y = np.array([scores[k].total for k in self.keys])
         mask = self._exclusion_mask()
@@ -258,7 +258,7 @@ class RoomRuntime:
                 self.activity.add(t.x, t.y, t.posture, dt)
 
         # Apply presence hysteresis when people are detected or many links are strongly disturbed.
-        if any(scores[k].motion > 2.0 for k in evidence) or any(t.speed > 0.2 for t in self.tracks):
+        if any(scores[k].motion > 2.0 for k in evidence_keys) or any(t.speed > 0.2 for t in self.tracks):
             self._room_still_since = now
         if links is not None and not calibrating:
             self._update_breathing(now, links, pos)
@@ -267,7 +267,7 @@ class RoomRuntime:
         if not calibrating:
             self._update_beds(now)
 
-        room_scores = [scores[k].total for k in evidence]
+        room_scores = [scores[k].total for k in evidence_keys]
         strong = sum(1 for s in room_scores if s > 3.0)
         occupancy = self._update_occupancy(now, scores, calibrating)
         # Breathing is the strongest proof that a motionless person is still there.
@@ -293,7 +293,7 @@ class RoomRuntime:
         self.class_counts = {c: sum(1 for t in self.tracks if t.body_class == c) for c in ("adult", "child", "pet")}
         self.motion_level = float(np.mean([scores[k].motion for k in self.keys])) if self.keys else 0.0
         quiet = (not calibrating and not self.presence and not self.tracks and self.breathing_bpm is None
-                 and bool(evidence) and all(scores[k].motion == 0.0 for k in evidence))
+                 and bool(evidence_keys) and all(scores[k].motion == 0.0 for k in evidence_keys))
         self.quiet_since = (self.quiet_since if self.quiet_since is not None else now) if quiet else None
 
     def _ap_evidence_keys(self, scores: dict, links: dict | None) -> list:
