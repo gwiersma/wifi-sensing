@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections import deque
 from importlib import resources
 
@@ -49,13 +50,15 @@ def room_features(totals: list[float], motions: list[float]) -> list[float] | No
 class OccupancyModel:
     """k-NN over a standardized reference table, with class-prior balancing."""
 
-    def __init__(self, X, y, k: int = 25):
+    def __init__(self, X, y, k: int = 25, weights=None):
         X = np.asarray(X, dtype=float)
+        self.X = X
         self.y = np.asarray(y, dtype=int)
+        self.w = np.ones(len(self.y)) if weights is None else np.asarray(weights, dtype=float)
         self.mu, self.sd = X.mean(axis=0), X.std(axis=0) + 1e-9
         self.Z = (X - self.mu) / self.sd
         self.k = min(k, len(self.y))
-        prior = np.bincount(self.y, minlength=len(CLASSES)) / len(self.y)
+        prior = np.bincount(self.y, weights=self.w, minlength=len(CLASSES)) / self.w.sum()
         self.inv_prior = 1.0 / np.maximum(prior, 1e-9)
 
     @classmethod
@@ -72,8 +75,14 @@ class OccupancyModel:
         z = (np.asarray(features, dtype=float) - self.mu) / self.sd
         d = ((self.Z - z) ** 2).sum(axis=1)
         idx = np.argpartition(d, self.k - 1)[:self.k]
-        p = np.bincount(self.y[idx], minlength=len(CLASSES)) * self.inv_prior
+        p = np.bincount(self.y[idx], weights=self.w[idx], minlength=len(CLASSES)) * self.inv_prior
         return p / p.sum()
+
+    def with_samples(self, X, y, weight: float) -> "OccupancyModel":
+        """This table plus labelled samples from the user's own room, weighted."""
+        return OccupancyModel(np.vstack([self.X, np.asarray(X, dtype=float)]),
+                              np.concatenate([self.y, np.asarray(y, dtype=int)]), self.k,
+                              np.concatenate([self.w, np.full(len(y), weight)]))
 
 
 _default: OccupancyModel | None = None
@@ -90,6 +99,69 @@ def default_model() -> OccupancyModel | None:
             _missing = True
             log.warning("No occupancy model (%s); the empty/one/several estimate is off", e)
     return _default
+
+
+LABELS = {name: i for i, name in enumerate(CLASSES)}
+HOME_WEIGHT = 4.0            # one sample from the user's own room counts as four simulator rows
+HOME_MAX_PER_ROOM = 3000
+
+
+class HomeSamples:
+    """Labelled occupancy samples recorded in the user's own rooms.
+
+    Stored locally in ``occupancy_samples.json`` (three numbers per sample, no
+    raw signals). With samples, a room's estimator uses the shipped simulator
+    table plus these, weighted ``HOME_WEIGHT``; without, the shipped table."""
+
+    def __init__(self, path):
+        self.path = path
+        self.rooms: dict[str, dict[str, list]] = {}
+        self._models: dict[str, OccupancyModel | None] = {}
+        try:
+            with open(path) as f:
+                data = json.load(f)
+            for rid, d in data.get("rooms", {}).items():
+                n = min(len(d.get("X", [])), len(d.get("y", [])))
+                self.rooms[rid] = {"X": list(d["X"][:n]), "y": [int(v) for v in d["y"][:n]]}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            log.warning("Could not load %s: %s", path, e)
+
+    def add(self, room_id: str, features: list[float], label: str) -> None:
+        d = self.rooms.setdefault(room_id, {"X": [], "y": []})
+        d["X"].append([round(float(v), 4) for v in features])
+        d["y"].append(LABELS[label])
+        del d["X"][:-HOME_MAX_PER_ROOM], d["y"][:-HOME_MAX_PER_ROOM]
+        self._models.pop(room_id, None)
+
+    def clear(self, room_id: str) -> None:
+        self.rooms.pop(room_id, None)
+        self._models.pop(room_id, None)
+        self.save()
+
+    def counts(self, room_id: str) -> dict[str, int]:
+        y = self.rooms.get(room_id, {}).get("y", [])
+        return {c: sum(1 for v in y if v == i) for c, i in LABELS.items()}
+
+    def save(self) -> None:
+        tmp = f"{self.path}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({"version": 1, "rooms": self.rooms}, f, separators=(",", ":"))
+        os.replace(tmp, self.path)
+
+    def model_for(self, room_id: str) -> OccupancyModel | None:
+        """The model for this room, or None to use the shipped default."""
+        if room_id not in self._models:
+            d = self.rooms.get(room_id)
+            base = default_model()
+            if not d or not d["y"]:
+                self._models[room_id] = None
+            elif base is None:
+                self._models[room_id] = OccupancyModel(d["X"], d["y"], k=min(25, len(d["y"])))
+            else:
+                self._models[room_id] = base.with_samples(d["X"], d["y"], HOME_WEIGHT)
+        return self._models[room_id]
 
 
 class OccupancyEstimator:
