@@ -92,17 +92,40 @@ De seriële monitor toont het **MAC-adres** van de node. Dat heb je nodig voor
 de config. Nieuwe nodes verschijnen ook vanzelf in de webinterface onder
 "Onbekende nodes".
 
-### Meerdere verdiepingen / mesh-WiFi
+### Meerdere accesspoints of mesh-wifi
 
-ESP-NOW werkt alleen tussen nodes op **hetzelfde WiFi-kanaal**. Heb je een
-mesh of een AP per verdieping, zet dan alle nodes van één ruimte vast op
-hetzelfde AP via *Vast access point (BSSID)*. Nodes op verschillende
-verdiepingen mogen op verschillende AP's/kanalen zitten. Links tussen ruimtes
-of verdiepingen worden automatisch genegeerd: een link telt alleen mee als
-zender én ontvanger in dezelfde ruimte staan.
+**Verbind alle nodes die dezelfde ruimte meten met hetzelfde
+2,4GHz-accesspoint.** Een mesh zendt vaak één netwerknaam (SSID) uit via
+meerdere accesspoints. ESP-NOW gebruikt het kanaal waarop de node is verbonden.
+Daardoor kunnen twee nodes met dezelfde netwerknaam allebei de server
+bereiken terwijl ze elkaar niet kunnen meten.
 
-Stuur bij een mesh liever naar het IP van de server dan naar broadcast, omdat
-broadcasts niet altijd over de mesh-backhaul gaan.
+1. Zoek in de router of meshcontroller de **2,4GHz-BSSID** op. Dat is het
+   MAC-adres van de radio van het accesspoint.
+2. Vul in de USB-installer bij **Geavanceerde opties → Vast access point
+   (BSSID)** op elke node voor die ruimte hetzelfde adres in. Gebruik het
+   IPv4-adres van de server en UDP-poort `5566`, tenzij je de poort hebt
+   gewijzigd. Broadcastverkeer komt soms niet door het meshnetwerk.
+3. Controleer vóór het kalibreren of **Links** in het dashboard actieve
+   metingen tussen twee ESP32-nodes toont. Een link van een accesspoint naar
+   een node bevestigt alleen dat de server metingen van die node ontvangt.
+
+Ruimtes op verschillende verdiepingen kunnen verschillende accesspoints
+gebruiken als elke ruimte met een eigen groep nodes wordt gemeten.
+
+### Meten met twee ESP32-nodes
+
+Zet de nodes uit elkaar. Staat het accesspoint bij de ruimte, open dan
+**Indeling → Accesspoint gebruiken voor metingen**. Vul de 2,4GHz-BSSID en
+de werkelijke positie en hoogte in meters in. Staat het accesspoint naast
+de lijn tussen de ESP32's, dan krijg je maximaal drie verschillende
+meetpaden. Laat de nodes de gateway pingen, controleer de extra links in
+het dashboard en kalibreer de lege ruimte.
+
+Twee ESP32's alleen meten verstoring langs één pad. Meerdere mensen langs
+datzelfde pad tellen of mensen ver van het pad detecteren blijft
+onbetrouwbaar. Een accesspoint helpt als de extra meetpaden door het gebied
+lopen dat je wilt meten.
 
 ## 2. Container starten
 

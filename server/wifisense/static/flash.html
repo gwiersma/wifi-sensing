@@ -50,6 +50,11 @@
         <details>
           <summary data-i18n="flash.advanced"></summary>
           <label>
+            <span data-i18n="flash.disableBrownout"></span>
+            <input id="disable-brownout" type="checkbox" autocomplete="off" aria-describedby="brownout-hint">
+          </label>
+          <p id="brownout-hint" data-i18n="flash.brownoutHint"></p>
+          <label>
             <span data-i18n="flash.bssid"></span>
             <input id="bssid" type="text" maxlength="17" data-i18n-placeholder="flash.bssidExample" autocomplete="off">
           </label>
@@ -58,6 +63,15 @@
             <input id="bundle" type="file" accept=".json,application/json">
           </label>
           <p data-i18n="flash.bundleHint"></p>
+          <label>
+            <span data-i18n="flash.otaUrl"></span>
+            <input id="ota-url" type="url" maxlength="191" autocomplete="off">
+          </label>
+          <label>
+            <span data-i18n="flash.otaToken"></span>
+            <input id="ota-token" type="password" maxlength="64" autocomplete="new-password">
+          </label>
+          <p data-i18n="flash.otaHint"></p>
         </details>
         <p data-i18n="flash.replace"></p>
         <button type="submit" data-i18n="flash.install"></button>

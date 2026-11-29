@@ -301,13 +301,19 @@ function planBoxes(room) {
 
 function renderBoxPreview() {
   const drag = roomEd.drag;
-  const box = isBoxDrag(drag) ? drag.preview : roomEd.draft;
-  const drawing = drag?.kind === "room-draw" || !!roomEd.draft;
-  renderMarkup($("#room-draft"), box ? `
-    ${drawing ? `<rect class="room-draft-box" ${rectAttrs(box)}/>` : ""}
+  const boxes = roomEd.draftBoxes;
+  const box = isBoxDrag(drag) ? drag.preview : boxes.at(-1);
+  const draft = drag?.kind === "room-draw" && box ? [...boxes, box] : boxes;
+  renderMarkup($("#room-draft"), draft.map((b) =>
+    `<rect class="room-draft-box" ${rectAttrs(b)}/>`).join("") + (box ? `
     <text class="box-dimensions" x="${box.x * S + 6}" y="${box.y * S - 8}">
       ${fmt(box.width, 2)} × ${fmt(box.depth, 2)} m
-    </text>` : "");
+    </text>` : ""));
+}
+
+function roomAccessPointOnline(st, room) {
+  const mac = room.access_point?.mac;
+  return !!mac && st.links.some((link) => link.online && link.tx === mac && link.rooms.includes(room.id));
 }
 
 function renderPlan(st) {
@@ -338,6 +344,7 @@ function renderPlan(st) {
       const editing = ui.editing === r.id;
       const nodes = editing ? ui.editNodes : r.nodes;
       const online = st.online || {};
+      const accessPointOnline = roomAccessPointOnline(st, r);
       const selected = ui.room === r.id;
       const editable = roomEd.active && !ui.editing;
       const boxes = localBoxes(r);
@@ -352,16 +359,16 @@ function renderPlan(st) {
       if (showActivity) {
         const image = activityImage(base);
         if (image) g += heatLayer(image);
-        for (const z of roomSuggestions(r.id)) g += `<rect class="zone-suggestion" ${rectAttrs(z)} rx="6"/>`;
       }
       g += privacyAreas(r);
       g += `</g><path class="room-outline" d="${outline}"/>`;
       if (editable && selected && !roomEd.drawing && !roomEd.drawingRoom) g += planBoxes(r);
       g += planZones(r, editable);
+      if (showActivity) g += `<g clip-path="url(#${clip})">${activityZoneMarkup(r)}</g>`;
       if (showLinks) g += planLinks(r, nodes, linkScore);
       g += sharedWallLines(r);
       for (const n of nodes) {
-        const off = !editing && online[n.mac] === false;
+        const off = !editing && (n.mac === r.access_point?.mac ? !accessPointOnline : online[n.mac] === false);
         g += `<circle class="n-dot ${nodeClass(n.z)} ${off ? "offline" : ""}" data-mac="${esc(n.mac)}" cx="${n.x * S}" cy="${n.y * S}" r="${editing ? 11 : 8}"/>
               <text class="n-label" x="${n.x * S + 12}" y="${n.y * S - 10}">${esc(n.id)} · ${fmt(n.z)}m</text>`;
       }
@@ -472,10 +479,14 @@ function renderNodes(st) {
       <div class="row" style="margin-top:8px"><button id="layout-save" data-i18n="save"></button><button id="layout-cancel" class="ghost" data-i18n="cancel"></button></div></fieldset>`;
     I18n.translate(el);
   } else {
-    renderMarkup(el, r.nodes.length ? r.nodes.map((n) => `
+    const accessPointOnline = roomAccessPointOnline(st, r);
+    renderMarkup(el, r.nodes.length ? r.nodes.map((n) => {
+      const active = n.mac === r.access_point?.mac ? accessPointOnline : online[n.mac];
+      return `
       <div class="n-row"><i class="node ${nodeClass(n.z)}" style="width:10px;height:10px;border-radius:50%;display:block"></i>
         <div>${esc(n.id)} <code>${esc(n.mac)}</code></div>
-        <span style="color:${online[n.mac] ? "var(--ok)" : "var(--bad)"}">${th(online[n.mac] ? "online" : "offline")}</span></div>`).join("")
+        <span style="color:${active ? "var(--ok)" : "var(--bad)"}">${th(active ? "online" : "offline")}</span></div>`;
+    }).join("")
       : `<p class="empty">${th("noNodes")}</p>`);
   }
 }
@@ -559,6 +570,7 @@ plan.addEventListener("pointerdown", (e) => {
   excludedLinkTooltip.hidden = true;
   if (e.button !== 0 || ui.layoutBusy || ui.drag || roomEd.busy || roomEd.drag || (roomEd.active && roomEd.resetting && !ui.editing)) return;
   const roomEl = e.target.closest("[data-room]");
+  if (roomEl && startActivityZoneDrag(e, roomEl)) return;
   if (startBoxDrag(e, roomEl) || !roomEl) return;
   const rid = roomEl.dataset.room;
   if (ui.editing === rid && e.target.dataset.mac) {

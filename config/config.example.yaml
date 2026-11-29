@@ -8,6 +8,15 @@
 
 language: en            # en | nl - Home Assistant entity names and zone suggestions
 
+calibration:
+  auto_after_s: 600      # Continuous vacancy while an MQTT away signal is active.
+  auto_interval_h: 24    # Minimum time between automatic attempts, including aborted attempts.
+
+ota:
+  enabled: false
+  # Set different admin_token and node_token strings, or pass
+  # WIFISENSE_OTA_ADMIN_TOKEN and WIFISENSE_OTA_NODE_TOKEN to the server.
+
 floors:
   - name: Ground floor
     level: 0
@@ -91,7 +100,7 @@ detection:
   min_person_distance: 0.9
   max_persons: 6
   person_hold_s: 5
-  secondary_peak_ratio: 0.65   # lower = detects a 2nd person sooner (more ghost risk)
+  secondary_peak_ratio: 0.4    # lower = detects a 2nd person sooner (more ghost risk)
 
 mqtt:
   enabled: true

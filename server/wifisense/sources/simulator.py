@@ -16,7 +16,7 @@ from typing import Callable
 import numpy as np
 
 from ..config import Config, Node
-from ..protocol import Sample, build_packet, parse_packet
+from ..protocol import FLAG_FROM_AP, Sample, build_packet, parse_packet
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +38,7 @@ NODE_LAYOUT = [
 ]
 
 SIM_MAC_PREFIX = "02:51"
+AP_SAMPLE_INTERVAL_S = 0.1  # Default gateway ping rate in the ESP32 firmware.
 
 # Demo house for configurations without rooms with nodes
 DEMO_ROOMS = [
@@ -118,6 +119,7 @@ class Simulator:
         self.sink = sink
         self.truth = truth
         self.rng = np.random.default_rng(seed)
+        self._ap_rng = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
         start = time.monotonic() if start is None else start
         self.persons: dict[str, list[SimPerson]] = {r.id: [] for r in cfg.rooms}
         for i in range(cfg.sources.simulator.persons):
@@ -127,6 +129,7 @@ class Simulator:
             p.present, p.until = False, start + 35 + 8 * len(self.persons[room.id])
             self.persons[room.id].append(p)
         self._profiles: dict[tuple[str, str], tuple[np.ndarray, float]] = {}
+        self._last_ap_sample: dict[str, float] = {}
 
     def _base(self, tx: str, rx: str) -> tuple[np.ndarray, float]:
         key = (tx, rx)
@@ -151,9 +154,9 @@ class Simulator:
         vert = 1.0 if lo <= h <= hi else float(np.exp(-((h - hi if h > hi else lo - h) / 0.2) ** 2))
         return float(horiz * vert)
 
-    def sample(self, a: Node, b: Node, persons: list[SimPerson]) -> bytes:
+    def sample(self, a: Node, b: Node, persons: list[SimPerson], *, from_ap: bool = False) -> bytes:
         prof, rssi0 = self._base(a.mac, b.mac)
-        r = self.rng
+        r = self._ap_rng if from_ap else self.rng
         amp = prof.copy()
         rssi = rssi0 + r.normal(0, 0.7)
         k = np.arange(N_SUB)
@@ -178,7 +181,8 @@ class Simulator:
         iq = np.empty(N_SUB * 2)
         iq[0::2] = amp * np.sin(ph)   # imag
         iq[1::2] = amp * np.cos(ph)   # real
-        return build_packet(a.mac, b.mac, int(np.clip(rssi, -100, -10)), np.round(iq).clip(-127, 127))
+        return build_packet(a.mac, b.mac, int(np.clip(rssi, -100, -10)), np.round(iq).clip(-127, 127),
+                            flags=FLAG_FROM_AP if from_ap else 0)
 
     def step(self, now: float, dt: float) -> None:
         for room in self.cfg.rooms:
@@ -190,6 +194,14 @@ class Simulator:
                 for b in nodes:
                     if a is not b:
                         s = parse_packet(self.sample(a, b, persons), now)
+                        if s:
+                            self.sink(s)
+            ap = room.access_point
+            if ap and now - self._last_ap_sample.get(room.id, -np.inf) >= AP_SAMPLE_INTERVAL_S - 1e-6:
+                self._last_ap_sample[room.id] = now
+                for node in nodes:
+                    if node.mac != ap.mac:
+                        s = parse_packet(self.sample(ap, node, persons, from_ap=True), now)
                         if s:
                             self.sink(s)
             self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.posture}

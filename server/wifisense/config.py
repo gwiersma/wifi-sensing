@@ -170,7 +170,7 @@ class Detection(BaseModel):
     min_person_distance: float = 0.9  # Meters between two people
     max_persons: int = 6              # Per room
     person_hold_s: float = 5.0        # How long to retain a person after the last detection
-    secondary_peak_ratio: float = 0.65  # Minimum fraction of the strongest peak for an additional person
+    secondary_peak_ratio: float = 0.4  # Minimum fraction of the strongest peak for an additional person
     person_sigma: float = 0.5         # Width in meters of a person's influence on a link (CLEAN)
     link_ellipse_width: float = 0.35  # Width in meters of the sensitive region around a link
     regularization: float = 3.0
@@ -178,6 +178,11 @@ class Detection(BaseModel):
     high_link_min_height: float = 1.2 # Minimum average height for a high link
     baseline_adapt_s: float = 900.0   # Slow adjustment of the empty-room baseline
     knn_k: int = 5
+
+
+class Calibration(BaseModel):
+    auto_after_s: float = Field(default=600, ge=0)
+    auto_interval_h: float = Field(default=24, gt=0)
 
 
 class Mqtt(BaseModel):
@@ -197,13 +202,29 @@ class Web(BaseModel):
     port: int = 8080
 
 
+class OTA(BaseModel):
+    enabled: bool = False
+    admin_token: str = Field(default="", repr=False)
+    node_token: str = Field(default="", repr=False)
+
+    @model_validator(mode="after")
+    def _tokens(self):
+        pattern = r"[A-Za-z0-9_-]{32,64}"
+        if self.enabled and (self.admin_token == self.node_token or
+                             not all(re.fullmatch(pattern, value) for value in (self.admin_token, self.node_token))):
+            raise ValueError("OTA requires two different URL-safe tokens of 32–64 characters")
+        return self
+
+
 class Config(BaseModel):
     floors: list[Floor] = Field(default_factory=list)
     rooms: list[Room] = Field(default_factory=list)
     sources: Sources = Sources()
     detection: Detection = Detection()
+    calibration: Calibration = Calibration()
     mqtt: Mqtt = Mqtt()
     web: Web = Web()
+    ota: OTA = OTA()
     data_dir: str = "/data"
     language: Literal["en", "nl"] = "en"   # Language of Home Assistant entities and suggested zones
     _rooms_configured: bool = PrivateAttr(default=False)
@@ -285,6 +306,9 @@ def _apply_env(cfg: dict) -> dict:
         cfg["language"] = env["WIFISENSE_LANGUAGE"]
     if env.get("WIFISENSE_DATA_DIR"):
         cfg["data_dir"] = env["WIFISENSE_DATA_DIR"]
+    for key in ("admin_token", "node_token"):
+        if token := env.get(f"WIFISENSE_OTA_{key.upper()}"):
+            cfg.setdefault("ota", {})[key] = token
     return cfg
 
 

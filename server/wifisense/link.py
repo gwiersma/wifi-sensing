@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from itertools import islice
 
 import numpy as np
 
@@ -21,6 +22,7 @@ from .protocol import Sample
 
 EPS = 1e-6
 NOISE_Z = 2.0
+RATE_INTERVAL_S = 1.0
 
 
 @dataclass
@@ -84,10 +86,14 @@ class Link:
     count: int = 0
     rate_hz: float = 0.0
     from_ap: bool = False
+    _rate_started: float | None = field(default=None, init=False)
+    _rate_start_count: int = field(default=0, init=False)
         # Automatic baseline used without explicit calibration
     _auto: list = field(default_factory=list)
         # Samples collected during calibration
     _calib: list | None = None
+    _calib_start_count: int = field(default=0, init=False)
+    _calib_last_count: int = field(default=0, init=False)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -115,20 +121,26 @@ class Link:
                     return
             a = amp[self.valid_mask]
             profile = (a / (a.mean() + EPS)).astype(np.float32)  # Remove AGC gain.
-        if self.last_t:
-            dt = s.t - self.last_t
-            if dt > 0:
-                self.rate_hz = 0.9 * self.rate_hz + 0.1 * (1.0 / dt)
-        self.last_t = s.t
         self.count += 1
+        if self._rate_started is None or s.t - self.last_t > self.buffer_s:
+            self.rate_hz = 0.0
+            self._rate_started = s.t
+            self._rate_start_count = self.count
+        elif (elapsed := s.t - self._rate_started) >= RATE_INTERVAL_S:
+            # A burst of UDP datagrams can have nearly identical receive times.
+            self.rate_hz = (self.count - self._rate_start_count) / elapsed
+            self._rate_started = s.t
+            self._rate_start_count = self.count
+        self.last_t = s.t
         self.from_ap = self.from_ap or s.from_ap
         self.samples.append((s.t, profile, s.rssi))
         while self.samples and s.t - self.samples[0][0] > self.buffer_s:
             self.samples.popleft()
 
     # -------------------------------------------------------------- features
-    def features(self, now: float, window_s: float) -> LinkFeatures | None:
-        rows = [(p, r) for (t, p, r) in self.samples if now - t <= window_s]
+    def features(self, now: float, window_s: float, *, since_count: int = 0) -> LinkFeatures | None:
+        start = max(0, len(self.samples) - (self.count - since_count))
+        rows = [(p, r) for (t, p, r) in islice(self.samples, start, None) if now - t <= window_s]
         if len(rows) < 4:
             return None
         P = np.stack([p for p, _ in rows])
@@ -161,10 +173,17 @@ class Link:
     # -------------------------------------------------------------- baseline
     def start_calibration(self) -> None:
         self._calib = []
+        self._calib_start_count = self._calib_last_count = self.count
 
-    def collect_calibration(self, f: LinkFeatures) -> None:
-        if self._calib is not None:
+    def collect_calibration(self, now: float, window_s: float) -> None:
+        if self._calib is None or self.count == self._calib_last_count:
+            return
+        # Only use data received since the calibration started, and collect
+        # a window once even if several engine ticks occur without new CSI.
+        f = self.features(now, window_s, since_count=self._calib_start_count)
+        if f is not None:
             self._calib.append(f)
+            self._calib_last_count = self.count
 
     def finish_calibration(self) -> bool:
         feats, self._calib = self._calib, None

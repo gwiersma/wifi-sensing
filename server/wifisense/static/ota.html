@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="ota.title">Network firmware updates</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/flash.css">
+  <script defer src="/static/i18n.js"></script>
+  <script defer src="/static/ota.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span>WiFi Sensing</span></div>
+    <a href="/" data-i18n="flash.dashboard"></a>
+  </header>
+  <main class="installer">
+    <h1 data-i18n="ota.title"></h1>
+    <p id="ota-status" role="status" aria-live="polite"></p>
+    <form id="ota-login" class="card" method="post">
+      <label>
+        <span data-i18n="ota.token"></span>
+        <input id="ota-admin-token" type="password" required autocomplete="off">
+      </label>
+      <button type="submit" data-i18n="ota.connect"></button>
+    </form>
+    <section class="card" id="ota-controls" hidden>
+      <form id="ota-upload" method="post">
+        <div class="installer-grid">
+          <label>
+            <span data-i18n="ota.chip"></span>
+            <select id="ota-chip">
+              <option value="esp32">ESP32</option>
+              <option value="esp32s3">ESP32-S3</option>
+              <option value="esp32c3">ESP32-C3</option>
+              <option value="esp32c6">ESP32-C6</option>
+            </select>
+          </label>
+          <label>
+            <span data-i18n="ota.file"></span>
+            <input type="file" id="ota-file" accept=".bin,application/octet-stream" required>
+          </label>
+        </div>
+        <p id="ota-firmware-summary"></p>
+        <button type="submit" data-i18n="ota.upload"></button>
+      </form>
+    </section>
+    <section class="card" id="ota-nodes-panel" hidden>
+      <h2>Nodes</h2>
+      <ul id="ota-nodes"></ul>
+      <button type="button" id="ota-all" data-i18n="ota.updateAll" disabled></button>
+    </section>
+  </main>
+</body>
+</html>

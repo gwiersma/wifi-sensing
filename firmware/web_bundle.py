@@ -7,6 +7,8 @@ import struct
 from pathlib import Path
 
 TARGETS = ("esp32", "esp32s3", "esp32c3", "esp32c6")
+# Advertise the option only when the application contains the settings reader.
+BROWNOUT_LOG = b"Brownout detector disabled by USB installer setting"
 
 
 def settings_address(table: bytes) -> int:
@@ -31,18 +33,27 @@ def main() -> None:
         if target not in TARGETS:
             raise ValueError(f"Unsupported target {target!r}")
         images = {}
-        for part in ("bootloader", "partition-table", "app"):
+        supports_brownout_disable = False
+        parts = ["bootloader", "partition-table", "app"]
+        if "otadata" in flash:
+            parts.append("otadata")
+        for part in parts:
             entry = flash[part]
             data = (args.build / entry["file"]).read_bytes()
             images[part] = {"address": int(entry["offset"], 0), "data": base64.b64encode(data).decode("ascii")}
             if part == "partition-table":
                 config = settings_address(data)
+            if part == "app":
+                supports_brownout_disable = target == "esp32" and BROWNOUT_LOG in data
     except (OSError, ValueError, KeyError, struct.error) as exc:
         parser.error(str(exc))
 
     args.output.mkdir(parents=True, exist_ok=True)
     filename = args.output / f"firmware-{target}.json"
-    filename.write_text(json.dumps({"version": 1, "target": target, "settingsAddress": config, "images": images}))
+    bundle = {"version": 1, "target": target, "settingsAddress": config, "images": images}
+    if supports_brownout_disable:
+        bundle["supportsBrownoutDisable"] = True
+    filename.write_text(json.dumps(bundle))
     print(filename)
 
 

@@ -98,6 +98,10 @@ it available automatically in a locally built server image, copy it to
 `server/wifisense/static/` before building the image. Use the default
 `partitions.csv` for browser installation.
 
+Current bundles require at least 4 MB of flash for the partition layout.
+The installer can still load a previously built, pre-OTA bundle on a smaller
+board.
+
 #### From the command line
 
 You need [ESP-IDF 5.4](https://docs.espressif.com/projects/esp-idf/), or just
@@ -117,9 +121,75 @@ data on the selected board.
 The serial log shows the node's MAC. New nodes also appear in the web UI under
 *Unknown nodes*.
 
-**Mesh WiFi or one AP per floor:** ESP-NOW only works between nodes on the
-**same channel**. Lock all nodes of a room to the same AP with *Lock to access
-point (BSSID)*. Send to the server's IP rather than broadcast.
+#### Multiple access points or mesh Wi-Fi
+
+**Connect all nodes that measure the same room to the same 2.4 GHz access
+point.** A mesh often advertises one network name (SSID) from several access
+points. ESP-NOW uses the channel the node is connected to, so two nodes with
+the same SSID can both reach the server while being unable to measure each
+other.
+
+1. Find the **2.4 GHz BSSID** (the access point radio's MAC address) in your
+   router or mesh controller.
+2. In the USB installer, set **Advanced options → Lock to access point
+   (BSSID)** to that same address on every node for the room. Set the server
+   host to the server's IPv4 address and use UDP port `5566` unless you changed
+   it. Broadcast traffic may fail to cross the mesh.
+3. Before calibrating, check that **Links** in the dashboard shows active
+   measurements from one ESP32 node to another. An access-point-to-node link
+   only confirms that the server is receiving measurements from that node.
+
+Rooms on different floors can use different access points when each room is
+measured by its own group of nodes.
+
+#### Sensing with two ESP32 nodes
+
+Place the nodes apart from each other. If the room's access point is nearby,
+open **Layout → Use the access point for sensing**, enter its 2.4 GHz BSSID,
+and set its actual position and height in metres. A position off the line
+between the two ESP32s gives the system up to three distinct radio paths.
+Gateway pings must be enabled on the nodes for the access point links. Check
+that the dashboard shows those links and calibrate the empty room.
+
+Two ESP32s alone measure disturbance along one path. Counting several people
+along that path or seeing people far from it remains unreliable. An access
+point improves coverage when its paths cross the area you want to sense.
+
+#### Update nodes over the network
+
+Network updates require boards with at least 4 MB flash. Flash each node once
+via USB with the new partition table. In the USB installer's **Advanced
+options**, enter the server's HTTP(S) origin as seen by the ESP32 and the
+OTA node token. Place the node in a room in the dashboard so the server accepts
+its version and progress reports.
+
+Enable OTA in the server configuration and set two different random secrets
+of 32–64 URL-safe characters. The server also reads these tokens from
+`WIFISENSE_OTA_ADMIN_TOKEN` and `WIFISENSE_OTA_NODE_TOKEN`.
+
+```yaml
+ota:
+  enabled: true
+  admin_token: "<administrator token>"
+  node_token: "<node token>"
+```
+
+Open **Nodes → Network firmware updates**, enter the administrator token,
+and upload the WiFi Sensing application image for each chip type
+(`wifisense_node.bin` from the build, or the matching chip's application
+binary from a release). Then queue an update for one node or all eligible
+nodes. The page shows the current firmware version and update progress.
+Uploaded images and queued jobs are held in memory until the server restarts.
+
+Keep the OTA endpoints and nodes on a trusted local network. Prefer HTTPS
+with a certificate trusted by the ESP-IDF certificate bundle. For HTTPS the
+node uses NTP to set its clock after power loss. Plain HTTP exposes the node
+token and update traffic to devices that can inspect or alter the connection.
+Give only the node token to devices and keep the administrator token for the
+web UI. ESP-IDF signed application verification can be enabled for deployments
+that require an additional image authenticity check. The bootloader retains
+the previous image, and firmware confirms the new slot after Wi-Fi and sensing
+initialize. If Wi-Fi never connects, the firmware requests rollback.
 
 ### 3. Run the server
 
@@ -149,6 +219,45 @@ Devices appear under *Settings → Devices & services → MQTT*:
 | **WiFi Sensing** (house) | Someone home · People total · people per posture · per floor *occupied* and *people* · *Calibrate all rooms* button |
 | **WiFi Sensing ‹room›** (area = room) | Presence · Motion · People count · Postures (attribute `persons` with position and posture) · people per posture · per zone *occupied* and *people* · *Calibrate empty room* button |
 
+The room devices also show diagnostics for their placed nodes. Packet rate
+sums the active links involving each node, and RSSI is the median of the most
+recent readings on those links. A shared node appears on its first configured
+room device. The house device lists offline node IDs in the **Nodes offline**
+sensor's attributes.
+
+### Automatic recalibration while away
+
+Publish `on` to `wifisense/cmd/away` when everyone leaves and `off` when someone
+returns. Substitute your configured MQTT base topic if it differs. The server
+waits for every room to report no presence with live sensing data for
+`calibration.auto_after_s` seconds (default 600) and starts a 30-second
+calibration at most once per `calibration.auto_interval_h` hours (default 24).
+It discards the new samples if presence returns or a room loses coverage.
+Each room device reports its last successful calibration time.
+
+```yaml
+alias: Report household away state to WiFi Sensing
+triggers:
+  - trigger: state
+    entity_id: group.family
+    to: null
+  - trigger: homeassistant
+    event: start
+actions:
+  - action: mqtt.publish
+    data:
+      topic: wifisense/cmd/away
+      payload: "{{ 'on' if is_state('group.family', 'not_home') else 'off' }}"
+      retain: true
+```
+
+### Home Assistant blueprints
+
+- **Room lights** turns lights on with room presence and off after a vacancy delay. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Froom_lights.yaml)
+- **Zone scene** activates a scene when someone enters the chosen zone. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Fzone_scene.yaml)
+- **Away and recalibration** sends the household state to WiFi Sensing and can run your away and return actions. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Faway_calibration.yaml)
+- **Node offline alert** runs your notification action when a selected node stays offline for five minutes by default. Choose a different delay if needed. A node that comes back online before the delay expires cancels the alert. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Fnode_offline_alert.yaml)
+
 ## Privacy: don't monitor your neighbours
 
 WiFi goes through walls, so the system is built to stay inside your home.
@@ -175,6 +284,24 @@ WiFi goes through walls, so the system is built to stay inside your home.
 - Keep the monitor-mode source on `accept_unknown: false` (the default).
 
 ## Testing
+
+### Record and replay CSI
+
+Run a standalone capture with the server's configuration and data directory to
+use its saved layout. Stop the running server first if both use the same UDP
+port. Replay uses the recorded layout and its own temporary data directory.
+
+```bash
+wifisense -c config/config.yaml record --out session.csi.gz --duration 600
+wifisense replay session.csi.gz --speed 10
+```
+
+`--speed 0` runs without waiting between samples. Simulated sessions include
+ground truth so replay can report presence, count, location and posture
+accuracy. Recordings include only configured links within a room and apply its
+privacy exclusions. They still contain the layout, node addresses, and
+measurements that can reveal activity. Get consent before recording and sharing
+sessions involving other people.
 
 | What | How |
 |---|---|
@@ -210,7 +337,8 @@ NET_RAW]`. It only listens to your own nodes.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents: see [AGENTS.md](AGENTS.md).
+See [Contributing](CONTRIBUTING.md) for issues and pull requests and
+[Development](DEVELOPMENT.md) for local setup and checks.
 
 ## License
 

@@ -1,46 +1,23 @@
 # Contributing
 
-Thanks for helping! Field-test reports are as valuable as code. If you ran the
-[test plan](docs/TESTPLAN.md), please open an issue with your results template
-filled in.
+Field-test reports are as valuable as code. Follow the [test plan](docs/TESTPLAN.md)
+and include the completed results template when opening an issue.
 
-## Development setup
+## Issues
 
-```bash
-cd server
-python -m venv .venv && .venv/bin/pip install -e '.[test]'
-.venv/bin/pytest -q                                    # tests (~30 s)
-WIFISENSE_SIMULATOR=1 WIFISENSE_DATA_DIR=./data .venv/bin/wifisense -c ../config/config.example.yaml
-```
-
-The web UI is plain JS in `server/wifisense/static/`: no build step, no
-dependencies. Check syntax with `node --check`.
-
-## Changing detection
-
-Detection changes must be backed by numbers. Run the evaluation before and
-after your change, and put both outputs in the PR:
-
-```bash
-.venv/bin/python -m wifisense.evaluate --persons 1 2 3 --duration 300
-```
-
-## Firmware
-
-ESP-IDF 5.4. Build for at least `esp32` and `esp32c6` before opening a PR. CI
-builds all four targets. The packet header in `firmware/main/main.c` and
-`server/wifisense/protocol.py` must stay byte-identical.
+- Search existing issues before opening a new one.
+- For bugs, describe what you expected, what happened, and how to reproduce it.
+  Include the app version, firmware target, or hardware details when relevant.
+- For feature requests, describe what you want to do and where the current
+  workflow gets in the way.
 
 ## Pull requests
 
-- Keep PRs focused; one issue per PR.
-- Tests and `node --check` must be green.
-- User-facing text goes through i18n (English default, Dutch translation).
-- New data sources must keep the privacy guarantees: see the Privacy section
-  of the README.
+- Keep changes focused and link the related issue when there is one.
+- Describe what changed and include the checks you ran and their results.
+- Add user-facing strings through the i18n layer, with English and Dutch text.
+- Preserve the [privacy guarantees](README.md#privacy-dont-monitor-your-neighbours)
+  when changing or adding data sources.
 
-## Issues and agents
-
-Work is tracked as GitHub issues. Issues labelled `agent:codex` or
-`agent:claude` are being worked on by coding agents. [AGENTS.md](AGENTS.md)
-holds the instructions they follow, and is a good orientation for humans too.
+Use the [development guide](DEVELOPMENT.md) to set up the project and find the
+checks for server, web UI, firmware, and detection changes.

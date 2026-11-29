@@ -11,7 +11,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .config import Node
 from .engine import Engine
+from .ota import router as ota_router
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -45,6 +47,7 @@ class RoomReq(BaseModel):
     shared_walls: list[str] | None = None
     shared_wall_margin: float | None = None
     areas: list[dict] | None = None
+    access_point: Node | None = None
 
 
 class Box(BaseModel):
@@ -91,6 +94,7 @@ class Hub:
 def create_app(engine: Engine, hub: Hub) -> FastAPI:
     app = FastAPI(title="wifisense", docs_url="/api/docs")
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.include_router(ota_router(engine))
 
     @app.get("/")
     async def index():
@@ -99,6 +103,10 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
     @app.get("/flash", include_in_schema=False)
     async def flash_installer():
         return FileResponse(STATIC / "flash.html")
+
+    @app.get("/ota", include_in_schema=False)
+    async def ota_page():
+        return FileResponse(STATIC / "ota.html")
 
     @app.get("/api/state")
     async def state():
@@ -160,7 +168,10 @@ def create_app(engine: Engine, hub: Hub) -> FastAPI:
     async def update_room(room_id: str, req: RoomReq):
         """Update the name, floor, dimensions, floor-plan position, or zones. Omitted fields retain their values."""
         try:
-            return _room_json(engine.upsert_room(req.model_dump(exclude_none=True), room_id))
+            changes = req.model_dump(exclude_none=True)
+            if "access_point" in req.model_fields_set and req.access_point is None:
+                changes["access_point"] = None
+            return _room_json(engine.upsert_room(changes, room_id))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 

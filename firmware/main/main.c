@@ -38,12 +38,18 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_now.h"
+#include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
+#include "ws_ota.h"
+#if CONFIG_IDF_TARGET_ESP32
+#include "soc/rtc_cntl_reg.h"
+#include "soc/soc.h"
+#endif
 #if CONFIG_WS_PING_GATEWAY
 #include "ping/ping_sock.h"
 #endif
@@ -331,6 +337,17 @@ static void load_installer_settings(void)
     }
     s_settings = cfg;
     ESP_LOGI(TAG, "loaded USB installer settings");
+#if CONFIG_IDF_TARGET_ESP32
+    /* Leave space for the existing OTA settings at offsets 375–635. */
+    const size_t brownout_offset = 636;
+    const uint8_t disable_record[] = {'W', 'B', 'O', 'D', 1};
+    uint8_t brownout[sizeof(disable_record)];
+    if (esp_partition_read(partition, brownout_offset, brownout, sizeof(brownout)) == ESP_OK &&
+        memcmp(brownout, disable_record, sizeof(brownout)) == 0) {
+        REG_CLR_BIT(RTC_CNTL_BROWN_OUT_REG, RTC_CNTL_BROWN_OUT_ENA);
+        ESP_LOGW(TAG, "Brownout detector disabled by USB installer setting");
+    }
+#endif
 }
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -455,6 +472,9 @@ static void sender_task(void *arg)
 
 void app_main(void)
 {
+    esp_ota_img_states_t ota_state;
+    bool pending = esp_ota_get_state_partition(esp_ota_get_running_partition(), &ota_state) == ESP_OK &&
+                   ota_state == ESP_OTA_IMG_PENDING_VERIFY;
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -471,10 +491,19 @@ void app_main(void)
 
     xTaskCreate(sender_task, "ws_sender", 4096, NULL, 5, NULL);
 
-    xEventGroupWaitBits(s_events, CONNECTED_BIT, false, true, portMAX_DELAY);
+    EventBits_t bits = xEventGroupWaitBits(s_events, CONNECTED_BIT, false, true,
+                                          pending ? pdMS_TO_TICKS(60000) : portMAX_DELAY);
+    if (!(bits & CONNECTED_BIT)) {
+        ESP_ERROR_CHECK(esp_ota_mark_app_invalid_rollback_and_reboot());
+        return;
+    }
     csi_init();
     espnow_init();
 #if CONFIG_WS_PING_GATEWAY
     ping_gateway_start();
 #endif
+    if (pending) {
+        ESP_ERROR_CHECK(esp_ota_mark_app_valid_cancel_rollback());
+    }
+    ws_ota_start(s_own_mac);
 }

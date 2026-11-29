@@ -117,6 +117,19 @@ class Tomography:
         full = masked(self.image(segments, y))   # Mask excluded cells for display and detection.
         if not segments:
             return full, []
+        # Two directions between the same physical endpoints are one path.
+        # One path cannot separate two positions along it.
+        path_count = len({tuple(sorted((a, b))) for a, b in segments})
+        if path_count == 1:
+            max_peaks = min(max_peaks, 1)
+        sparse = path_count == 3
+        # With three paths, regularization suppresses weak residual peaks.
+        # Keep the first threshold and use narrower subtraction and a lower
+        # residual threshold for the subsequent search.
+        extra_threshold = threshold * 0.25 if sparse else threshold
+        extra_relative = relative * 0.5 if sparse else relative
+        subtraction_width = sigma * 0.4 if sparse else sigma
+        subtraction_scale = 0.85 if sparse else 1.0
         A = np.array([a for a, _ in segments], float)
         B = np.array([b for _, b in segments], float)
         dist = np.maximum(np.linalg.norm(B - A, axis=1), 0.1)
@@ -130,7 +143,8 @@ class Tomography:
                 flat[np.hypot(self.centers[:, 0] - pk.x, self.centers[:, 1] - pk.y) < min_dist] = 0.0
             j = int(np.argmax(flat))
             val = float(flat[j])
-            if val < threshold or (first is not None and val < relative * first):
+            minimum = threshold if first is None else max(extra_threshold, extra_relative * first)
+            if val <= 0 or val < minimum:
                 break
             c = self.centers[j]
             d = np.linalg.norm(self.centers - c, axis=1)
@@ -139,12 +153,12 @@ class Tomography:
             pos = (self.centers[near] * w[:, None]).sum(axis=0) / max(w.sum(), 1e-9)
             # Expected contribution of a person at `pos` to each link
             excess = np.linalg.norm(A - pos, axis=1) + np.linalg.norm(B - pos, axis=1) - dist
-            g = np.exp(-(excess / sigma) ** 2)
+            g = np.exp(-(excess / subtraction_width) ** 2)
             amp = float(g @ res / max(g @ g, 1e-9))
             if amp <= 0:
                 break
             peaks.append(Peak(float(pos[0]), float(pos[1]), val))
             first = first if first is not None else val
-            res = np.clip(res - amp * g, 0.0, None)
+            res = np.clip(res - subtraction_scale * amp * g, 0.0, None)
             img = masked(self.image(segments, res))
         return full, peaks

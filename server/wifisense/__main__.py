@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import os
 import signal
 import time
+from pathlib import Path
 
 import uvicorn
 
@@ -53,6 +55,8 @@ async def amain(config_path: str | None) -> None:
         def on_cmd(cmd: str, room: str | None, payload: str) -> None:
             if cmd == "calibrate":
                 engine.start_calibration(float(payload or 30), room)
+            elif cmd == "away" and room is None and payload in ("on", "off"):
+                engine.set_away(payload == "on")
         mqtt = HomeAssistantMqtt(cfg, on_cmd)
         engine.layout_listeners.append(mqtt.republish)
         mqtt.start()
@@ -93,13 +97,42 @@ async def amain(config_path: str | None) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="WiFi sensing server voor Home Assistant")
+    ap = argparse.ArgumentParser(description="WiFi sensing server for Home Assistant")
     ap.add_argument("-c", "--config", default=os.environ.get("WIFISENSE_CONFIG", "/config/config.yaml"))
     ap.add_argument("-v", "--verbose", action="store_true")
+    commands = ap.add_subparsers(dest="command")
+    capture = commands.add_parser("record", help="Record a CSI session from configured sources")
+    capture.add_argument("-c", "--config", default=argparse.SUPPRESS)
+    capture.add_argument("--out", type=Path, required=True)
+    capture.add_argument("--duration", type=float, default=600)
+    playback = commands.add_parser("replay", help="Feed a recorded CSI session through the engine")
+    playback.add_argument("session", type=Path)
+    playback.add_argument("--speed", type=float, default=1, help="Playback speed, or 0 for no waiting")
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
-    asyncio.run(amain(args.config))
+    try:
+        if args.command == "record":
+            from .session import record
+            if not math.isfinite(args.duration) or args.duration <= 0:
+                capture.error("--duration must be a positive number")
+            count = asyncio.run(record(load_config(args.config), args.out, args.duration))
+            print(f"Recorded {count} samples to {args.out}")
+        elif args.command == "replay":
+            from .evaluate import print_report
+            from .session import replay
+            if not math.isfinite(args.speed) or args.speed < 0:
+                playback.error("--speed must be zero or a positive number")
+            state, count, accuracy = replay(args.session, speed=args.speed)
+            print(f"Replayed {count} samples across {len(state['rooms'])} rooms")
+            if accuracy.stats["ticks"]:
+                print_report(accuracy.report(), "Recorded session")
+        else:
+            asyncio.run(amain(args.config))
+    except (OSError, ValueError, EOFError) as exc:
+        if args.command:
+            ap.error(str(exc))
+        raise
 
 
 if __name__ == "__main__":
