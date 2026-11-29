@@ -31,9 +31,18 @@
 <main class="layout">
   <section class="plan-wrap">
     <div class="plan-tools">
+      <div class="view-toggle" role="group" data-i18n-aria-label="viewMode">
+        <button type="button" id="view-2d" class="small ghost" aria-pressed="true" data-i18n="view2d"></button>
+        <button type="button" id="view-3d" class="small ghost" aria-pressed="false" data-i18n="view3d"></button>
+        <select id="wall-height" data-i18n-aria-label="wallHeight" hidden>
+          <option value="0.5" data-i18n="wallLow"></option>
+          <option value="1" data-i18n="wallCutaway" selected></option>
+          <option value="2.4" data-i18n="wallFull"></option>
+        </select>
+      </div>
       <div class="layers" role="group" data-i18n-aria-label="mapLayers">
-        <label class="chip"><input type="checkbox" id="opt-heat" checked> <span data-i18n="heatmap"></span></label>
-        <label class="chip"><input type="checkbox" id="opt-activity"> <span data-i18n="activity"></span></label>
+        <label class="chip only-2d"><input type="checkbox" id="opt-heat" checked> <span data-i18n="heatmap"></span></label>
+        <label class="chip only-2d"><input type="checkbox" id="opt-activity"> <span data-i18n="activity"></span></label>
         <select id="activity-posture" data-i18n-aria-label="activityPosture" hidden>
           <option value="total" data-i18n="allPostures"></option>
           <option value="walking" data-i18n="posture.walking"></option>
@@ -45,7 +54,7 @@
         <label class="chip"><input type="checkbox" id="opt-links"> <span data-i18n="links"></span></label>
         <label class="chip"><input type="checkbox" id="opt-privacy" checked> <span data-i18n="privacyZones"></span></label>
         <label class="chip"><input type="checkbox" id="opt-zones" checked> <span data-i18n="zones"></span></label>
-        <label class="chip"><input type="checkbox" id="opt-truth" checked> <span data-i18n="simulationTruth"></span></label>
+        <label class="chip only-2d"><input type="checkbox" id="opt-truth" checked> <span data-i18n="simulationTruth"></span></label>
         <label class="chip" hidden><input type="checkbox" id="opt-floorplan" checked> <span data-i18n="floorPlan"></span></label>
       </div>
       <div class="edit-tools">
@@ -104,6 +113,7 @@
       <g id="room-draft" aria-hidden="true"></g>
       <g id="plan-marks" aria-hidden="true"></g>
     </svg>
+    <canvas id="plan-3d" class="plan-3d" tabindex="0" role="img" hidden data-i18n-aria-label="map3dLabel"></canvas>
     <div class="map-controls" id="map-controls">
       <button type="button" id="map-zoom-in" class="map-button" data-i18n-aria-label="zoomIn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       <button type="button" id="map-zoom-out" class="map-button" data-i18n-aria-label="zoomOut"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
@@ -186,6 +196,7 @@
 <script src="/static/skeleton.js"></script>
 <script src="/static/room-editor.js"></script>
 <script src="/static/map-view.js"></script>
+<script src="/static/map-3d.js"></script>
 <script src="/static/floor-nodes.js"></script>
 <script src="/static/app.js"></script>
 </body>
