@@ -11,17 +11,19 @@
     const text = globalThis.I18n?.t(key);
     return text && text !== key ? text : fallback;
   };
-  const me = nativeFetch("/auth/me", { cache: "no-store", credentials: "same-origin" })
+  const me = nativeFetch("auth/me", { cache: "no-store", credentials: "same-origin" })
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null);
 
   const login = () => {
-    location.assign(`/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`);
+    const base = new URL(".", document.baseURI);
+    const path = location.pathname.slice(base.pathname.length - 1);
+    location.assign(`auth/login?next=${encodeURIComponent(path + location.search)}`);
   };
 
   window.fetch = async (input, init = {}) => {
     const request = input instanceof Request ? input : null;
-    const url = new URL(request ? request.url : String(input), location.href);
+    const url = new URL(request ? request.url : String(input), document.baseURI);
     const method = String(init.method || request?.method || "GET").toUpperCase();
     const sameOrigin = url.origin === location.origin;
     if (sameOrigin && !SAFE.has(method)) {
@@ -40,7 +42,7 @@
   const ADMIN_ONLY = [
     "[data-admin-only]", "#new-floor", "#floor-form", "#floorplan-form", "#edit-rooms", "#new-room", "#draw-room",
     "#new-zone", "#create-room", "#draw-room-form", "#room-editor", "#activity-reset", "[data-suggestion]",
-    "#edit-layout", "[data-add]", "#floor-nodes", "#floor-node-editor", "[data-add-floor]", "#flash-link", 'a[href="/ota"]', ".card:has(#cal-room)", ".card:has(#train-rec)",
+    "#edit-layout", "[data-add]", "#floor-nodes", "#floor-node-editor", "[data-add-floor]", "#flash-link", 'a[href="ota"]', ".card:has(#cal-room)", ".card:has(#train-rec)",
   ];
 
   function render(info) {
@@ -73,9 +75,9 @@
     out.addEventListener("click", async () => {
       out.disabled = true;
       try {
-        const r = await window.fetch("/auth/logout", { method: "POST" });
+        const r = await window.fetch("auth/logout", { method: "POST" });
         const { logout_url: target } = await r.json();
-        location.assign(target || "/auth/logged-out");
+        location.assign(target || "auth/logged-out");
       } catch {
         out.disabled = false;
       }
@@ -90,7 +92,7 @@
     else render(info);
     // Notice an expired or revoked session even when the page only uses the WebSocket.
     setInterval(async () => {
-      const r = await nativeFetch("/auth/me", { cache: "no-store" }).catch(() => null);
+      const r = await nativeFetch("auth/me", { cache: "no-store" }).catch(() => null);
       const now = r?.ok ? await r.json().catch(() => null) : null;
       if (now && !now.user) login();
     }, 60000);

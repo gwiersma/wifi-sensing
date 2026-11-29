@@ -16,6 +16,7 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
 from joserfc import jwt
 from joserfc.jwk import OctKey, RSAKey
+from starlette.applications import Starlette
 from starlette.routing import Mount, Route
 from starlette.websockets import WebSocketDisconnect
 
@@ -441,6 +442,41 @@ def test_anonymous_browser_is_sent_to_login(app):
     assert r.status_code == 401 and r.headers["X-Wifisense-Auth"] == "login-required"
 
 
+def test_oidc_under_ingress_prefix(tmp_path, provider):
+    prefix = "/api/hassio_ingress/test-token"
+    provider.end_session = False
+    app, _ = build(tmp_path, provider, public_base_url=BASE + prefix)
+    mounted = Starlette()
+    mounted.mount(prefix, app)
+    client = client_for(mounted)
+
+    headers = {"Accept": "text/html"}
+    response = client.get(f"{prefix}/?view=map", headers=headers)
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{prefix}/auth/login?next=%2F%3Fview%3Dmap"
+    assert client.get(f"{prefix}/api/state", headers=headers).status_code == 401
+    assert client.get(f"{prefix}/auth/me").json()["user"] is None
+
+    authorization = client.get(response.headers["location"]).headers["location"]
+    code = provider.issue_code("victor", authorization)
+    params = parse_qs(urlsplit(authorization).query)
+    assert params["redirect_uri"] == [f"{BASE}{prefix}/auth/callback"]
+    callback = client.get(params["redirect_uri"][0], params={"code": code, "state": params["state"][0]})
+    assert callback.status_code == 303
+    assert callback.headers["location"] == f"{prefix}/?view=map"
+    assert client.get(callback.headers["location"]).status_code == 200
+    for route in ("/ota", "/api/ota/status", "/static/flash.html"):
+        assert client.get(prefix + route).status_code == 403
+
+    csrf = client.get(f"{prefix}/auth/me").json()["csrf_token"]
+    logout = client.post(f"{prefix}/auth/logout", headers={"X-CSRF-Token": csrf})
+    assert logout.json() == {"logout_url": f"{prefix}/auth/logged-out"}
+    logged_out = client.get(logout.json()["logout_url"])
+    assert logged_out.status_code == 200
+    assert "href='../'" in logged_out.text
+    assert "href='../static/style.css'" in logged_out.text
+
+
 @pytest.mark.parametrize("who,ok", [("anonymous", False), ("victor", True), ("alice", True)])
 def test_websocket_requires_a_session(app, provider, who, ok):
     client = client_for(app) if who == "anonymous" else signed_in(app, provider, who)[0]
@@ -640,3 +676,13 @@ def test_mode_none_is_unchanged(tmp_path):
     with client.websocket_connect("/ws") as ws:
         ws.send_text("ping")
     assert not (tmp_path / "session_secret").exists()
+
+
+def test_route_path_strips_only_a_real_prefix():
+    from wifisense.auth import get_route_path
+    assert get_route_path({"path": "/api/state"}) == "/api/state"
+    assert get_route_path({"path": "/ingress/x/api/state", "root_path": "/ingress/x"}) == "/api/state"
+    assert get_route_path({"path": "/ingress/x", "root_path": "/ingress/x"}) == ""
+    # a path that merely starts with the same characters is not under the prefix
+    assert get_route_path({"path": "/ingress/xyz/api/state", "root_path": "/ingress/x"}) == "/ingress/xyz/api/state"
+    assert get_route_path({"path": "/other/api/state", "root_path": "/ingress/x"}) == "/other/api/state"

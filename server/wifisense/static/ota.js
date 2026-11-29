@@ -38,7 +38,7 @@
   }
 
   async function request(path, options = {}) {
-    const response = await fetch(`/api/ota/${path}`, {
+    const response = await fetch(`api/ota/${path}`, {
       ...options, headers: { ...options.headers, Authorization: `Bearer ${token}` },
       cache: "no-store",
     });
