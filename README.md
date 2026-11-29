@@ -543,6 +543,34 @@ Simulation results for one room with 6 nodes
   Real-world accuracy is unverified. Nodes at three heights help children.
 - Real homes differ from simulation. Please share results from the test plan.
 
+## Two nodes per room
+
+Two nodes give a room one measurement line. Tomography can't locate people on a
+single line, or tell two people on it apart. A two-node room (or a floor in floor
+mode with two nodes) therefore also gets an **occupancy estimate**:
+
+- the room's overall disturbance (mean and max link score, motion level) is
+  checked every 2 s against a reference table (`occupancy_model.json`);
+- the last minute of evidence decides: `empty`, `one` or `several` (two or more);
+- `several` raises the people count to at least 2, and `one`/`several` counts as presence
+  evidence.
+
+The state has `occupancy: {class, confidence, probabilities}` per room; the room card
+shows it as an estimate. Three or more people are not told apart from two. The trade-off: a few more
+false "2+" calls for one person, in exchange for seeing that two people are there at all.
+
+| 2 nodes + router, unseen simulator runs | without estimate | with estimate |
+|---|---|---|
+| presence correct | 84 % | 85 % |
+| count correct, empty | 97 % | 91 % |
+| count correct, 1 person | 81 % | 73 % |
+| count correct, 2+ people (as "at least 2") | 0 % | 62 % |
+| class correct (empty / one / several) | – | 91 % / 78 % / 81 % |
+
+Simulation only; real homes will differ. Regenerate or extend the table with
+`python -m wifisense.occupancy_train`, and score it with `--evaluate`. Positions,
+posture and an exact count need 3 or more nodes.
+
 ## Fewer nodes: floor mode
 
 Instead of 3–4 nodes per room you can sense a **whole floor** with a few nodes.
