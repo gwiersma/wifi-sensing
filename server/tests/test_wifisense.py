@@ -114,7 +114,9 @@ def test_detects_person_in_correct_room_only(house):
     persons = rooms["woonkamer"]["persons"]
     assert persons
     p = truth[0]
-    assert min(np.hypot(q["x"] - p.x, q["y"] - p.y) for q in persons) < 1.0
+    # lying people are only reached by low links, so they are localised less precisely
+    tolerance = 1.5 if p.truth_posture == "lying" else 1.0
+    assert min(np.hypot(q["x"] - p.x, q["y"] - p.y) for q in persons) < tolerance
     # House and floor totals
     st = late[-1]
     assert st["presence"] and st["count"] >= 1

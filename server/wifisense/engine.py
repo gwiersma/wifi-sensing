@@ -179,6 +179,8 @@ class RoomRuntime:
         self.fall_events = 0
         self.fall_info: dict | None = None
         self.fall_candidates: list[dict] = []
+        self._fall_reset_at = float("-inf")
+        self._last_tick = 0.0
         self.beds: dict[str, BedState] = {}
         self._bed_t: float | None = None
         self.wall_clock = time.time        # overridable in tests
@@ -190,6 +192,7 @@ class RoomRuntime:
 
     def process(self, now: float, scores: dict[tuple, LinkScore], posture: PostureModel,
                 calibrating: bool, links: dict | None = None) -> None:
+        self._last_tick = now
         det = self.cfg.detection
         pos = self.positions
         candidates = [k for k in scores if k[0] in pos and k[1] in pos]
@@ -323,7 +326,8 @@ class RoomRuntime:
             if any(near(c, t) for c in self.fall_candidates):
                 continue
             start = self._sudden_drop(t, now)
-            if start is not None:
+            # a reset acknowledges everything that happened before it
+            if start is not None and start > self._fall_reset_at:
                 self.fall_candidates.append({"since": start, "x": t.x, "y": t.y, "person": t.id,
                                              "down": 0, "ticks": 0, "confirmed": False})
 
@@ -358,6 +362,7 @@ class RoomRuntime:
     def reset_fall(self) -> None:
         self.fall_active = False
         self.fall_candidates = []
+        self._fall_reset_at = self._last_tick
         for t in self.tracks:
             t.fall_state = None
 

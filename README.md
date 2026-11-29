@@ -51,7 +51,7 @@ Expect presence to be solid and counting/posture to be estimates; see
 | | |
 |---|---|
 | Nodes | ESP32, ESP32-S3, ESP32-C3 or ESP32-C6. S3/C6 with an external antenna work best. **Not** ESP8266 boards (Wemos D1, NodeMCU): they have no CSI. Pin-compatible alternatives: *D1 mini ESP32*, *Lolin S3/C3 mini*. |
-| Per room | At least 3, ideally 4: two low (~0.5 m, at the outlet) and two high (~1.7 m). No separate middle node needed: the diagonal links between low and high nodes cover middle heights. A third height (~1.2 m) only helps for adult/child estimation. |
+| Per room | At least 3, ideally 4: two low (~0.5 m, at the outlet) and two high (~1.7 m). Spread the **low** nodes around the room (opposite walls): people lying down are only seen by low links. No separate middle node needed: the diagonal links between low and high nodes cover middle heights. A third height (~1.2 m) only helps for adult/child estimation. |
 | Host | Anything that runs a container: Raspberry Pi 4/5, NUC, NAS, HA host. |
 
 ## Quick start
