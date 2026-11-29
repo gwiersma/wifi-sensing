@@ -632,6 +632,10 @@ function renderRoomEditor() {
           <option value="" data-i18n="newFloorOption"></option>
         </select></label>
         <label hidden><span data-i18n="newFloor"></span> <input type="text" name="newFloor" disabled></label>
+        <label><span data-i18n="roomIcon"></span> <select id="room-icon">
+          <option value="" data-i18n="icon.auto"></option>
+          ${ROOM_ICONS.map((icon) => `<option value="${icon}" ${roomIconChoice(room) === icon ? "selected" : ""} data-i18n="icon.${icon}"></option>`).join("")}
+        </select></label>
         <div class="row">
           <button type="submit" data-i18n="save"></button>
           <button type="button" class="link" id="delete-room" data-i18n="deleteRoom"></button>
@@ -1295,6 +1299,10 @@ function initRoomEditor() {
       input.required = !e.target.value;
       input.disabled = !!e.target.value;
       if (!input.disabled) input.focus();
+    } else if (e.target.id === "room-icon") {
+      // Stored in this browser only; the server has no icon field.
+      setRoomIcon(room, e.target.value);
+      render();
     } else if (e.target.id === "room-picker") {
       selectEditRoom(e.target.value);
       editStatus();

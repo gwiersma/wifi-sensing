@@ -16,6 +16,10 @@ const BONES = [
 const POSES = ["walking", "standing", "sitting", "lying"];
 const TAU = 2 * Math.PI;
 const TRANSITION_SECONDS = 0.6;
+const TRAIL_SECONDS = 10;
+const TRAIL_SEGMENTS = 8;
+const TRAIL_MIN_STEP = 0.03;  // metres between trail points
+const CHILD_SCALE = 0.72;
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
 function bodyPose(posture, phase, idle, speed) {
@@ -81,11 +85,13 @@ function skeletonPart(parent, tag, className, attrs = {}) {
 }
 
 class PlanSkeletons {
-  constructor(layer, scale, personColor, postureLabel, personLabel) {
+  // detailLabel(person) returns the compact second label line (posture, body class).
+  constructor(layer, trailLayer, scale, personColor, detailLabel, personLabel) {
     this.layer = layer;
+    this.trailLayer = trailLayer;
     this.scale = scale;
     this.personColor = personColor;
-    this.postureLabel = postureLabel;
+    this.detailLabel = detailLabel;
     this.personLabel = personLabel;
     this.tracks = new Map();
     this.origins = new Map();
@@ -101,9 +107,18 @@ class PlanSkeletons {
     return this.tracks.get(this.key(roomId, personId))?.symbolId;
   }
 
+  // The element to reuse for this person: the skeleton, or the pet glyph.
+  glyphId(roomId, personId) {
+    const track = this.tracks.get(this.key(roomId, personId));
+    return track && (track.body === "pet" ? `${track.symbolId}-pet` : track.symbolId);
+  }
+
   setLayout(origins) {
     this.origins = origins;
-    for (const track of this.tracks.values()) this.place(track);
+    for (const track of this.tracks.values()) {
+      this.place(track);
+      this.paintTrail(track);
+    }
   }
 
   sync(rooms) {
@@ -124,8 +139,9 @@ class PlanSkeletons {
           track.toWeights = poseWeights(person.posture);
           track.blend = 0;
         }
+        if ((person.body_class ?? null) !== track.body) this.setBody(track, person.body_class ?? null);
         const title = this.personLabel(person);
-        const detail = `${this.postureLabel(person.posture)} · ${Math.round(person.confidence * 100)}%`;
+        const detail = this.detailLabel(person);
         if (track.title.textContent !== title) track.title.textContent = title;
         if (track.detail.textContent !== detail) track.detail.textContent = detail;
       }
@@ -134,20 +150,29 @@ class PlanSkeletons {
   }
 
   create(roomId, person) {
+    const color = this.personColor(person.id);
+    const trail = skeletonPart(this.trailLayer, "g", "person-trail", { opacity: 0 });
+    trail.style.color = color;
+    const trailPaths = Array.from({ length: TRAIL_SEGMENTS }, (_, i) =>
+      skeletonPart(trail, "path", "trail-segment", { opacity: (0.08 + 0.6 * (i + 1) / TRAIL_SEGMENTS).toFixed(2) }));
     const group = skeletonPart(this.layer, "g", "person-skeleton", { opacity: 0 });
-    group.style.color = this.personColor(person.id);
+    group.style.color = color;
     skeletonPart(group, "ellipse", "skeleton-shadow", { rx: 23, ry: 8 });
     const symbolId = `live-pose-${++this.nextId}`;
     const pose = skeletonPart(group, "g", "skeleton-pose", { id: symbolId });
     const bones = skeletonPart(pose, "path", "skeleton-bones");
     const head = skeletonPart(pose, "circle", "skeleton-head", { r: 9 });
     const dots = skeletonPart(pose, "path", "skeleton-joints");
-    const title = skeletonPart(group, "text", "tag", { "text-anchor": "middle" });
-    const detail = skeletonPart(group, "text", "tag-sub", { "text-anchor": "middle" });
+    // Labels keep a constant screen size (see --label-k in style.css).
+    const label = skeletonPart(group, "g", "skeleton-label");
+    const labelScale = skeletonPart(label, "g", "label-scale");
+    const title = skeletonPart(labelScale, "text", "tag", { "text-anchor": "middle", y: 14 });
+    const detail = skeletonPart(labelScale, "text", "tag-sub", { "text-anchor": "middle", y: 27 });
     const weights = poseWeights(person.posture);
     const moving = Math.hypot(person.vx, person.vy) > 0.05;
     const track = {
-      roomId, group, bones, dots, head, title, detail, symbolId, weights,
+      roomId, group, pose, bones, dots, head, label, title, detail, symbolId, weights,
+      trail, trailPaths, points: [], body: null, pet: null,
       target: person, posture: person.posture,
       fromWeights: weights, toWeights: weights, blend: 1,
       x: person.x, y: person.y, vx: 0, vy: 0, opacity: 0,
@@ -156,6 +181,21 @@ class PlanSkeletons {
     };
     this.place(track);
     return track;
+  }
+
+  // Adults and unknown bodies use the skeleton, children a smaller one, and pets a four-legged glyph.
+  setBody(track, body) {
+    track.body = body;
+    const pet = body === "pet";
+    if (pet && !track.pet) {
+      track.pet = skeletonPart(track.group, "g", "pet-pose", { id: `${track.symbolId}-pet` });
+      track.petPath = skeletonPart(track.pet, "path", "skeleton-bones");
+      track.group.insertBefore(track.pet, track.label);
+    }
+    track.pose.style.display = pet ? "none" : "";
+    if (track.pet) track.pet.style.display = pet ? "" : "none";
+    if (body === "child") track.pose.setAttribute("transform", `scale(${CHILD_SCALE})`);
+    else track.pose.removeAttribute("transform");
   }
 
   place(track) {
@@ -174,13 +214,19 @@ class PlanSkeletons {
       track.opacity = clamp(track.opacity + dt * (track.present ? 4 : -2.8), 0, 1);
       if (!track.present && track.opacity === 0) {
         track.group.remove();
+        track.trail.remove();
         this.tracks.delete(key);
         continue;
       }
       track.group.setAttribute("opacity", track.opacity);
+      track.trail.setAttribute("opacity", track.opacity);
       this.step(track, dt);
       this.place(track);
-      if (this.origins.has(track.roomId)) this.paint(track);
+      if (this.origins.has(track.roomId)) {
+        if (track.body === "pet") this.paintPet(track);
+        else this.paint(track);
+        this.updateTrail(track, now / 1000);
+      }
     }
     this.request = this.tracks.size ? requestAnimationFrame(this.frame) : null;
     if (this.request == null) this.previousFrame = null;
@@ -230,7 +276,70 @@ class PlanSkeletons {
     track.head.setAttribute("cx", head.reduce((sum, p) => sum + p.x, 0) / head.length);
     track.head.setAttribute("cy", head.reduce((sum, p) => sum + p.y, 0) / head.length);
     const base = Math.max(0, ...points.map((p) => p.y));
-    track.title.setAttribute("y", base + 18);
-    track.detail.setAttribute("y", base + 34);
+    track.label.setAttribute("transform", `translate(0 ${base.toFixed(1)})`);
+  }
+
+  // A simple side-view dog/cat, facing its direction of motion.
+  paintPet(track) {
+    const f = Math.cos(track.heading) >= 0 ? 1 : -1;
+    const down = track.posture === "lying" || track.posture === "sitting";
+    const walking = track.posture === "walking";
+    const breath = Math.sin(track.idle) * 0.8;
+    const y = down ? -12 : -30;
+    const swing = walking ? clamp(track.speed * 10, 3, 10) : 0;
+    let d = `M-24 ${y}a24 ${10 + breath} 0 1 0 48 0a24 ${10 + breath} 0 1 0 -48 0`;
+    const hx = f * 31, hy = y - 11;
+    d += `M${f * 20} ${y - 4}L${hx - f * 4} ${hy + 4}`;
+    d += `M${hx + 8} ${hy}a8 8 0 1 0 -16 0a8 8 0 1 0 16 0`;
+    d += `M${hx - f * 3} ${hy - 7}l${f * 2} -6l${f * 4} 5`;
+    const wag = Math.sin(track.idle * 3) * 4;
+    d += `M${-f * 23} ${y - 3}q${-f * 10} -6 ${-f * 13} ${-16 + wag}`;
+    for (const [i, x] of [16, 9, -12, -19].entries()) {
+      const hip = f * x;
+      if (down) {
+        d += `M${hip} ${y + 6}l${f * 9} 4`;
+      } else {
+        const step = Math.sin(track.phase + (i % 2 ? Math.PI : 0) + (i > 1 ? Math.PI / 2 : 0)) * swing;
+        d += `M${hip} ${y + 6}L${hip + step} 0`;
+      }
+    }
+    track.petPath.setAttribute("d", d);
+    track.label.setAttribute("transform", "translate(0 4)");
+  }
+
+  // Keep the last TRAIL_SECONDS of positions and draw them as segments that fade with age.
+  updateTrail(track, time) {
+    const points = track.points;
+    const last = points[points.length - 1];
+    let changed = false;
+    if (track.present && (!last || Math.hypot(track.x - last.x, track.y - last.y) >= TRAIL_MIN_STEP)) {
+      points.push({ x: track.x, y: track.y, time });
+      changed = true;
+    }
+    while (points.length && time - points[0].time > TRAIL_SECONDS) {
+      points.shift();
+      changed = true;
+    }
+    if (changed) this.paintTrail(track);
+  }
+
+  paintTrail(track) {
+    const origin = this.origins.get(track.roomId);
+    const points = track.points;
+    const n = points.length;
+    for (const [i, path] of track.trailPaths.entries()) {
+      const from = Math.floor(i * (n - 1) / TRAIL_SEGMENTS);
+      const to = Math.floor((i + 1) * (n - 1) / TRAIL_SEGMENTS);
+      if (!origin || n < 2 || to <= from) {
+        path.removeAttribute("d");
+        continue;
+      }
+      let d = "";
+      for (let j = from; j <= to; j++) {
+        const p = points[j];
+        d += `${j === from ? "M" : "L"}${((origin.x + p.x) * this.scale).toFixed(1)} ${((origin.y + p.y) * this.scale).toFixed(1)}`;
+      }
+      path.setAttribute("d", d);
+    }
   }
 }
