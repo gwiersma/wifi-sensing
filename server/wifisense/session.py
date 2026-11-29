@@ -5,6 +5,7 @@ import asyncio
 import gzip
 import itertools
 import json
+import logging
 import math
 import os
 import struct
@@ -19,8 +20,10 @@ import numpy as np
 from .config import Config
 from .engine import Engine
 from .evaluate import Accuracy
-from .protocol import Sample, mac_str
+from .protocol import FeatureSample, Sample, mac_str
 from .sources.simulator import Simulator, prepare_config
+
+log = logging.getLogger(__name__)
 
 MAGIC = b"WIFISENSE-CSI-1\n"
 RECORD = struct.Struct("<BdH")  # Kind, seconds relative to recording start, byte size.
@@ -36,6 +39,7 @@ class SessionWriter:
         self.start = start
         self.last = 0.0
         self.count = 0
+        self.skipped_features = False
         self.closed = False
         self.lock = threading.Lock()
         self.allowed = set()
@@ -65,7 +69,13 @@ class SessionWriter:
             self.stream.write(RECORD.pack(kind, self.last, len(payload)) + payload)
             self.count += kind == MEASUREMENT
 
-    def sample(self, sample: Sample) -> None:
+    def sample(self, sample: Sample | FeatureSample) -> None:
+        if isinstance(sample, FeatureSample):
+            # The session format stores raw CSI only; WSF1 feature windows are skipped.
+            if not self.skipped_features:
+                self.skipped_features = True
+                log.warning("Skipping WSF1 feature packets: sessions record raw CSI only (build nodes with WS_SEND_RAW)")
+            return
         if (sample.tx, sample.rx) not in self.allowed:
             return
         tx = bytes.fromhex(sample.tx.replace(":", ""))

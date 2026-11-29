@@ -6,12 +6,13 @@
  *   2. periodically broadcasts an ESP-NOW "sensing frame" (OFDM 6 Mbps),
  *   3. measures Channel State Information (CSI) on the sensing frames of the
  *      other nodes (and optionally on ping replies from the router),
- *   4. sends every CSI measurement as a UDP packet to the wifisense server.
+ *   4. sends per-link feature windows, or raw CSI for debugging, over UDP.
  *
  * N nodes give N*(N-1) links across the room; the server uses them to
  * locate people (radio tomographic imaging) and estimate their posture.
  *
- * Packet format (little endian), see server/wifisense/protocol.py:
+ * Raw packet format (little endian), see server/wifisense/protocol.py.
+ * The feature packet layout is in ws_features.h.
  *   char     magic[4]   "WSC1"
  *   uint8    version    1
  *   uint8    flags      bit0 = frame from the access point
@@ -46,6 +47,9 @@
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
 #include "ws_ota.h"
+#if !CONFIG_WS_SEND_RAW
+#include "ws_features.h"
+#endif
 #if CONFIG_WS_PING_GATEWAY
 #include "ping/ping_sock.h"
 #endif
@@ -81,9 +85,15 @@ typedef struct __attribute__((packed)) {
     uint16_t csi_len;
 } ws_pkt_hdr_t;
 
+_Static_assert(sizeof(ws_pkt_hdr_t) == 30, "Unexpected WSC1 header layout");
+
 typedef struct {
     ws_pkt_hdr_t hdr;
     int8_t       csi[WS_MAX_CSI_LEN];
+#if !CONFIG_WS_SEND_RAW
+    uint8_t peer_index;
+    bool first_word_invalid;
+#endif
 } ws_pkt_t;
 
 typedef struct {
@@ -108,6 +118,11 @@ static ws_peer_t s_peers[WS_MAX_PEERS];
 static portMUX_TYPE s_peer_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint16_t  s_seq;
 static uint32_t  s_dropped;
+#if !CONFIG_WS_SEND_RAW
+static ws_feature_window_t s_feature_windows[WS_MAX_PEERS];
+_Static_assert(WS_MAX_CSI_LEN / 2 >= WS_FEATURE_MAX_SUBCARRIERS, "CSI width mismatch");
+_Static_assert(sizeof(s_feature_windows) <= 56 * 1024, "Feature window RAM budget exceeded");
+#endif
 
 static const uint8_t BROADCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
@@ -180,6 +195,10 @@ static void csi_cb(void *ctx, wifi_csi_info_t *info)
     int len = info->len > WS_MAX_CSI_LEN ? WS_MAX_CSI_LEN : info->len;
     pkt.hdr.csi_len = len;
     memcpy(pkt.csi, info->buf, len);
+#if !CONFIG_WS_SEND_RAW
+    pkt.peer_index = peer - s_peers;
+    pkt.first_word_invalid = info->first_word_invalid;
+#endif
 
     if (xQueueSend(s_queue, &pkt, 0) != pdTRUE) {
         s_dropped++;
@@ -432,13 +451,39 @@ static void sender_task(void *arg)
     ws_pkt_t pkt;
     uint32_t sent = 0;
     int64_t last_log = esp_timer_get_time();
+#if !CONFIG_WS_SEND_RAW
+    uint8_t feature_packet[WS_FEATURE_PACKET_CAPACITY];
+    ESP_LOGI(TAG, "Feature windows: %u bytes for %u peers, %d ms per window",
+             (unsigned)sizeof(s_feature_windows), (unsigned)WS_MAX_PEERS, CONFIG_WS_FEATURE_WINDOW_MS);
+#endif
     for (;;) {
+#if CONFIG_WS_SEND_RAW
         if (xQueueReceive(s_queue, &pkt, pdMS_TO_TICKS(1000)) == pdTRUE) {
             size_t len = sizeof(ws_pkt_hdr_t) + pkt.hdr.csi_len;
             if (sendto(sock, &pkt, len, 0, (struct sockaddr *)&dest, sizeof(dest)) > 0) {
                 sent++;
             }
         }
+#else
+        bool received = xQueueReceive(s_queue, &pkt, pdMS_TO_TICKS(20) + 1) == pdTRUE;
+        /* Advance windows in capture order, even if the CSI queue is backlogged. */
+        uint32_t capture = received ? pkt.hdr.timestamp_us : (uint32_t)esp_timer_get_time();
+        for (int i = 0; i < WS_MAX_PEERS; i++) {
+            ws_feature_window_t *w = &s_feature_windows[i];
+            if (w->count && (int32_t)(capture - w->end) >= 0) {
+                size_t len = ws_features_finish(w, CONFIG_WS_FEATURE_WINDOW_MS, s_own_mac,
+                                                s_peers[i].mac, feature_packet);
+                if (sendto(sock, feature_packet, len, 0, (struct sockaddr *)&dest, sizeof(dest)) > 0) {
+                    sent++;
+                }
+            }
+        }
+        if (received) {
+            ws_features_add(&s_feature_windows[pkt.peer_index], pkt.csi, pkt.hdr.csi_len,
+                            pkt.first_word_invalid, pkt.hdr.rssi, pkt.hdr.flags,
+                            capture, CONFIG_WS_FEATURE_WINDOW_MS);
+        }
+#endif
         int64_t now = esp_timer_get_time();
         if (now - last_log > 10000000LL) {
             int peers = 0;

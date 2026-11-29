@@ -1,6 +1,6 @@
 """Compare detections against simulator ground truth.
 
-    python -m wifisense.evaluate --persons 1 2 3 --duration 300
+    python -m wifisense.evaluate --mode both --persons 1 2 3 --duration 300
 
 Run faster than real time using a simulated clock. Calibrate the empty room,
 then record the following metrics on each tick.
@@ -9,18 +9,23 @@ then record the following metrics on each tick.
   * Exact count accuracy and the distribution of count errors
   * Median position error in meters for the nearest detection
   * Posture accuracy and a confusion matrix
+  * Breathing coverage and median absolute error in breaths per minute
+  * UDP payload bytes per second per node and server process CPU time
+    for packet decoding, ingestion, and detection ticks
 """
 from __future__ import annotations
 
 import argparse
 import collections
 import tempfile
+from time import process_time_ns
 
 import numpy as np
 
 from .config import Config
 from .engine import Engine
 from .posture import POSTURES
+from .protocol import parse_packet
 from .sources.simulator import Simulator, prepare_config
 
 
@@ -70,16 +75,31 @@ class Accuracy:
 
 
 def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | None = None,
-             warmup: float = 60.0, **detection) -> dict:
+             warmup: float = 60.0, *, features: bool = False,
+             feature_window_ms: int = 500, **detection) -> dict:
     raw = {"data_dir": tempfile.mkdtemp(prefix="wifisense-eval-"),
-           "sources": {"simulator": {"enabled": True, "persons": persons}},
+           "sources": {"simulator": {"enabled": True, "persons": persons, "features": features,
+                                     "feature_window_ms": feature_window_ms}},
            "detection": detection,
            "rooms": rooms or [{"name": "Kamer", "width": 5, "depth": 4}]}
     cfg = Config.model_validate(raw)
     prepare_config(cfg)
     eng = Engine(cfg)
     t0 = 1000.0
-    sim = Simulator(cfg, eng.ingest, lambda r, p: eng.sim_truth.__setitem__(r, p), seed=seed, start=t0)
+    payload_bytes: collections.Counter = collections.Counter()
+    ingest_ns = tick_ns = 0
+
+    def receive(packet: bytes, now: float) -> None:
+        nonlocal ingest_ns
+        payload_bytes[packet[6:12]] += len(packet)  # Receiver MAC is the sending node in both formats.
+        start_ns = process_time_ns()
+        sample = parse_packet(packet, now)
+        if sample is not None:
+            eng.ingest(sample)
+        ingest_ns += process_time_ns() - start_ns
+
+    sim = Simulator(cfg, eng.ingest, lambda r, p: eng.sim_truth.__setitem__(r, p), seed=seed, start=t0,
+                    datagram_sink=receive)
     rate = cfg.sources.simulator.rate_hz
     dt = 1 / rate
     tick_every = max(1, int(round(rate / cfg.detection.tick_hz)))
@@ -96,17 +116,28 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
             calibrated = True
         if n % tick_every:
             continue
+        start_ns = process_time_ns()
         st = eng.tick(t)
+        tick_ns += process_time_ns() - start_ns
         if t < t0 + warmup:
             continue
         for room in st["rooms"]:
             accuracy.observe(room, eng.sim_truth[room["id"]])
-    return {"persons": persons, **accuracy.report()}
+    return {
+        "persons": persons,
+        "mode": "features" if features else "raw",
+        "payload_bytes_s_node": sum(payload_bytes.values()) / max(len(payload_bytes), 1) / max(t - t0, dt),
+        "ingest_cpu_s": ingest_ns / 1e9,
+        "tick_cpu_s": tick_ns / 1e9,
+        **accuracy.report(),
+    }
 
 
-def _sim_house(persons: int, seed: int, data_dir: str | None = None, **detection):
+def _sim_house(persons: int, seed: int, data_dir: str | None = None, *,
+               features: bool = False, feature_window_ms: int = 500, **detection):
     raw = {"data_dir": data_dir or tempfile.mkdtemp(prefix="wifisense-eval-"),
-           "sources": {"simulator": {"enabled": True, "persons": persons}},
+           "sources": {"simulator": {"enabled": True, "persons": persons, "features": features,
+                                     "feature_window_ms": feature_window_ms}},
            "detection": detection,
            "rooms": [{"name": "Kamer", "width": 5, "depth": 4,
                       "zones": [{"name": "Couch", "x": 0.2, "y": 2.8, "width": 2.2, "depth": 1.0,
@@ -193,13 +224,16 @@ def print_report(r: dict, heading: str) -> None:
     loc = f"{r['location_median_m']:.2f} m" if r["location_median_m"] is not None else "–"
     diffs = ", ".join(f"{k}: {v:.0%}" for k, v in r["count_diff"].items())
     print(f"\n== {heading}")
-    print(f"presence correct     {r['presence']:.0%}")
-    print(f"count exactly right  {r['count_exact']:.0%}   (deviation: {diffs})")
+    if "mode" in r:
+        print(f"UDP payload           {r['payload_bytes_s_node']:.0f} bytes/s per node")
+        print(f"server CPU            {r['ingest_cpu_s']:.2f} s decode + ingest, {r['tick_cpu_s']:.2f} s tick")
+    print(f"presence correct     {r['presence']:.2%}")
+    print(f"count exactly right  {r['count_exact']:.2%}   (deviation: {diffs})")
     print(f"median position error {loc}")
-    print(f"posture correct      {r['posture']:.0%}")
+    print(f"posture correct      {r['posture']:.2%}")
     be = r["breathing_median_error_bpm"]
-    print(f"breathing reported   {r['breathing_reported']:.0%} of still-person ticks, "
-          f"median error {'–' if be is None else f'{be:.1f} breaths/min'}")
+    print(f"breathing reported   {r['breathing_reported']:.2%} of still-person ticks, "
+          f"median error {'–' if be is None else f'{be:.2f} breaths/min'}")
     print("confusion (row = actual, column = detected):")
     print("            " + " ".join(f"{p:>8}" for p in POSTURES))
     for a in POSTURES:
@@ -213,15 +247,22 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--threshold", type=float, default=None, help="Override presence_threshold.")
     ap.add_argument("--falls", type=int, default=0, help="Also evaluate fall detection with N simulated falls.")
+    ap.add_argument("--mode", choices=("raw", "features", "both"), default="raw")
+    ap.add_argument("--feature-window-ms", type=int, default=500)
     args = ap.parse_args()
+    if not 250 <= args.feature_window_ms <= 500:
+        ap.error("--feature-window-ms must be between 250 and 500")
     det = {} if args.threshold is None else {"presence_threshold": args.threshold}
-    if args.falls:
-        r = evaluate_falls(args.falls, seed=args.seed, **det)
-        lat = "–" if r["latency_median_s"] is None else f"{r['latency_median_s']:.0f} s"
-        print(f"\n== falls\ndetected            {r['detected']}/{r['falls']} (median latency {lat})")
-        print(f"false alarms        {r['false_alarms']} in {r['normal_minutes']:.0f} min of normal activity")
-    for n in args.persons:
-        print_report(evaluate(n, args.duration, seed=args.seed, **det), f"{n} person(s)")
+    modes = ("raw", "features") if args.mode == "both" else (args.mode,)
+    for mode in modes:
+        options = {"features": mode == "features", "feature_window_ms": args.feature_window_ms, **det}
+        if args.falls:
+            r = evaluate_falls(args.falls, seed=args.seed, **options)
+            lat = "–" if r["latency_median_s"] is None else f"{r['latency_median_s']:.0f} s"
+            print(f"\n== falls, {mode}\ndetected            {r['detected']}/{r['falls']} (median latency {lat})")
+            print(f"false alarms        {r['false_alarms']} in {r['normal_minutes']:.0f} min of normal activity")
+        for n in args.persons:
+            print_report(evaluate(n, args.duration, seed=args.seed, **options), f"{n} person(s), {mode}")
 
 
 if __name__ == "__main__":

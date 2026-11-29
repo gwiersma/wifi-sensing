@@ -245,6 +245,8 @@ class SimulatorSource(BaseModel):
     enabled: bool = False
     persons: int = 3          # Spread across the rooms
     rate_hz: float = 20.0
+    features: bool = False
+    feature_window_ms: int = Field(default=500, ge=250, le=500)
 
 
 class Sources(BaseModel):
