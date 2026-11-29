@@ -1340,7 +1340,7 @@ class Engine:
             links.append({
                 "tx": tx, "rx": rx, "tx_name": names.get(tx, tx), "rx_name": names.get(rx, rx),
                 "rooms": link_rooms, "online": now - l.last_t <= self.det.link_timeout_s,
-                "rate": round(l.rate_hz, 1), "subcarriers": l.n_sub,
+                "rate": round(l.rate_hz, 1) if now - l.last_t <= self.det.link_timeout_s else 0.0, "subcarriers": l.n_sub,
                 "rssi": None if l.last_rssi is None else round(l.last_rssi, 1),
                 "calibrated": bool(l.baseline and l.baseline.calibrated),
                 "baseline": l.baseline is not None,

@@ -119,3 +119,31 @@ def test_rooms_with_more_nodes_keep_tomography_count(tmp_path, nodes):
     rt.process(100.0, busy_scores(rt, 6.0, 2.5), eng.posture, calibrating=False)
     assert rt.state(100.0, None)["occupancy"] is None
 
+
+
+def test_estimate_expires_when_links_go_silent():
+    est = OccupancyEstimator(toy_model())
+    t = 0.0
+    for _ in range(MIN_STEPS + 2):
+        est.update(t, [4.0, 8.0, 2.5]); t += STEP_S
+    assert est.estimate()["class"] == "several"
+    # nodes unplugged: no features any more, only ticks
+    est.update(t + WINDOW_S + 1, None)
+    assert est.estimate() is None
+
+
+def test_room_without_live_links_loses_presence(tmp_path):
+    eng = make_engine(tmp_path, 2)
+    rt = eng.rooms["room"]
+    rt.occupancy.model = toy_model()
+    t = 100.0
+    for _ in range(MIN_STEPS + 3):
+        rt.process(t, busy_scores(rt, 6.0, 2.5), eng.posture, calibrating=False)
+        t += STEP_S
+    assert rt.presence
+    hold = eng.cfg.detection.person_hold_s
+    for _ in range(int((WINDOW_S + hold) / STEP_S) + 5):
+        rt.process(t, {}, eng.posture, calibrating=False)    # no scores: links timed out
+        t += STEP_S
+    s = rt.state(t, None)
+    assert s["presence"] is False and s["count"] == 0 and s["occupancy"] is None
