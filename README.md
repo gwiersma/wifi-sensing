@@ -698,7 +698,11 @@ an angle, at a non-excluded spot, and WiFi tracks exactly one person within
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents: see [AGENTS.md](AGENTS.md).
+Start with the [contribution guide](CONTRIBUTING.md) and follow the
+[development policy](docs/DEVELOPMENT.md),
+[privacy and ethics policy](docs/PRIVACY_AND_ETHICS.md) and
+[code of conduct](CODE_OF_CONDUCT.md). See the [security policy](SECURITY.md)
+for private vulnerability reporting and [AGENTS.md](AGENTS.md) for coding agents.
 
 ## License
 

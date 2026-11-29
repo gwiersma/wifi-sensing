@@ -683,7 +683,12 @@ an angle, at a non-excluded spot, and WiFi tracks exactly one persoon within
 
 ## Bijdragen
 
-Zie [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents: see [AGENTS.md](AGENTS.md).
+Begin met de [bijdragegids](CONTRIBUTING.md) en volg het
+[ontwikkelbeleid](docs/DEVELOPMENT.md), het
+[privacy- en ethiekbeleid](docs/PRIVACY_AND_ETHICS.md) en de
+[gedragscode](CODE_OF_CONDUCT.md). In het [beveiligingsbeleid](SECURITY.md)
+staat hoe je kwetsbaarheden vertrouwelijk meldt. Voor programmeeragenten zijn
+er instructies in [AGENTS.md](AGENTS.md).
 
 ## Licentie
 
