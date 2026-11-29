@@ -1,0 +1,82 @@
+blueprint:
+  name: WiFi Sensing zone scene
+  description: >-
+    Activate a scene when a WiFi Sensing zone becomes occupied, for example
+    reading light when someone sits on the couch. A bed zone's "in bed" sensor
+    also works. Optionally activate a second scene when the zone has been empty
+    for a while.
+  domain: automation
+  source_url: https://github.com/gwiersma/wifi-sensing/blob/main/homeassistant/blueprints/zone_scene.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    occupancy:
+      name: Zone occupied sensor
+      description: The zone's "‹zone› occupied" sensor on the room device.
+      selector:
+        entity:
+          filter:
+            - integration: mqtt
+              domain: binary_sensor
+              device_class: occupancy
+              device:
+                manufacturer: wifisense
+    scene:
+      name: Scene when occupied
+      selector:
+        entity:
+          filter:
+            - domain: scene
+    empty_scene:
+      name: Scene when empty (optional)
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: scene
+    empty_delay:
+      name: Empty delay
+      description: Seconds the zone must stay empty before the empty scene runs.
+      default: 60
+      selector:
+        number:
+          min: 0
+          max: 3600
+          step: 1
+          unit_of_measurement: s
+          mode: box
+
+variables:
+  empty_scene_entity: !input empty_scene
+triggers:
+  - trigger: state
+    entity_id: !input occupancy
+    from: "off"
+    to: "on"
+    id: occupied
+  - trigger: state
+    entity_id: !input occupancy
+    from: "on"
+    to: "off"
+    for:
+      seconds: !input empty_delay
+    id: empty
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: occupied
+        sequence:
+          - action: scene.turn_on
+            target:
+              entity_id: !input scene
+      - conditions:
+          - condition: trigger
+            id: empty
+          - condition: template
+            value_template: "{{ empty_scene_entity not in [none, ''] }}"
+        sequence:
+          - action: scene.turn_on
+            target:
+              entity_id: "{{ empty_scene_entity }}"
+mode: restart

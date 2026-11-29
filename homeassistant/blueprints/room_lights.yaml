@@ -1,0 +1,67 @@
+blueprint:
+  name: WiFi Sensing room lights
+  description: >-
+    Turn on lights while a WiFi Sensing room reports presence and turn them off
+    after the room has stayed empty for the off delay. Presence returning during
+    the delay cancels the turn-off.
+  domain: automation
+  source_url: https://github.com/gwiersma/wifi-sensing/blob/main/homeassistant/blueprints/room_lights.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    presence:
+      name: Room presence sensor
+      description: The room's "Presence" sensor (a zone's "occupied" sensor also works).
+      selector:
+        entity:
+          filter:
+            - integration: mqtt
+              domain: binary_sensor
+              device_class: occupancy
+              device:
+                manufacturer: wifisense
+    lights:
+      name: Lights
+      selector:
+        target:
+          entity:
+            - domain: light
+    off_delay:
+      name: Off delay
+      description: Seconds the room must stay empty before the lights turn off.
+      default: 120
+      selector:
+        number:
+          min: 0
+          max: 3600
+          step: 1
+          unit_of_measurement: s
+          mode: box
+
+triggers:
+  - trigger: state
+    entity_id: !input presence
+    to: "on"
+    id: occupied
+  - trigger: state
+    entity_id: !input presence
+    from: "on"
+    to: "off"
+    for:
+      seconds: !input off_delay
+    id: vacant
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: occupied
+        sequence:
+          - action: light.turn_on
+            target: !input lights
+      - conditions:
+          - condition: trigger
+            id: vacant
+        sequence:
+          - action: light.turn_off
+            target: !input lights
+mode: restart

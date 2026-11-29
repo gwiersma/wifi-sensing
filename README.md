@@ -185,8 +185,6 @@ Then, in the web UI:
 1. Enable MQTT in `config.yaml`, or set `MQTT_HOST`, `MQTT_USERNAME` and `MQTT_PASSWORD` in compose.
 2. Set `language: en | nl` for entity names.
 
-**Node offline alert** runs your notification action when a selected node stays offline for five minutes by default. Choose a different delay if needed. A node that comes back online before the delay expires cancels the alert. [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgwiersma%2Fwifi-sensing%2Fblob%2Fmain%2Fhomeassistant%2Fblueprints%2Fnode_offline_alert.yaml)
-
 Devices appear under *Settings → Devices & services → MQTT*:
 
 | Device | Entities |
@@ -225,6 +223,22 @@ actions:
       payload: "{{ 'on' if is_state('group.family', 'not_home') else 'off' }}"
       retain: true
 ```
+
+The **Away mode and recalibration** blueprint below sends this command for you.
+
+### Home Assistant blueprints
+
+Ready-made automations in [`homeassistant/blueprints/`](homeassistant/blueprints/).
+Each entity input only lists WiFi Sensing entities (MQTT devices from
+manufacturer `wifisense`). Requires Home Assistant 2024.10 or newer.
+
+| Blueprint | What it does | |
+|---|---|---|
+| **Room lights** | Turns lights on when a room's *Presence* turns on and off after the room has been empty for the off delay (default 120 s). | [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fgwiersma%2Fwifi-sensing%2Fmain%2Fhomeassistant%2Fblueprints%2Froom_lights.yaml) |
+| **Zone scene** | Activates a scene when a zone's *occupied* (or a bed's *in bed*) sensor turns on, and optionally another scene once it has been empty for a while. | [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fgwiersma%2Fwifi-sensing%2Fmain%2Fhomeassistant%2Fblueprints%2Fzone_scene.yaml) |
+| **Away mode and recalibration** | Follows a person group, `zone.home` or alarm panel: runs your away and return actions and publishes `on`/`off` to `<base>/cmd/away`, so the server recalibrates the empty rooms. Set the topic if your `base_topic` is not `wifisense`. | [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fgwiersma%2Fwifi-sensing%2Fmain%2Fhomeassistant%2Fblueprints%2Faway_calibration.yaml) |
+| **Possible fall notification** | Sends an actionable notification to a phone with the Companion app when a room's *Possible fall* turns on. *OK, reset* presses the room's *Reset fall alarm* button; *Send help*, or no answer within the timeout (default 5 min), runs your escalation actions. Needs `detection.fall_detection: true`. | [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fgwiersma%2Fwifi-sensing%2Fmain%2Fhomeassistant%2Fblueprints%2Ffall_notification.yaml) |
+| **Node offline alert** | Runs your notification action when a selected node stays offline for five minutes by default. Choose a different delay if needed. A node that comes back online before the delay expires cancels the alert. | [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fgwiersma%2Fwifi-sensing%2Fmain%2Fhomeassistant%2Fblueprints%2Fnode_offline_alert.yaml) |
 
 ## Authentication (OIDC)
 
