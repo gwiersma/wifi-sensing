@@ -27,7 +27,7 @@ jobs:
         working-directory: server
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "26"
       - name: Check JavaScript syntax
         shell: bash
         run: |
