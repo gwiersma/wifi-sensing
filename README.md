@@ -198,6 +198,20 @@ recent readings on those links. A shared node appears on its first configured
 room device. The house device lists offline node IDs in the **Nodes offline**
 sensor's attributes.
 
+### Install as a Home Assistant add-on
+
+On a Home Assistant installation with Supervisor, install and start an MQTT
+broker such as Mosquitto broker and set up the MQTT integration. In the add-on
+store, open **Repositories** from the menu and add
+`https://github.com/gwiersma/wifi-sensing`. Install **WiFi Sensing**, review its
+options on the **Configuration** tab, and start it. WiFi Sensing uses the
+Supervisor MQTT service by default. Point ESP32 nodes to the Home Assistant
+host's LAN address on UDP port 5566, or enable the simulator for a demo.
+
+The **Open Web UI** entry is registered. The dashboard still needs relative
+URLs to load through ingress. See the [add-on documentation](homeassistant-addon/wifisense/DOCS.md)
+for options and file-based setup.
+
 ### Automatic recalibration while away
 
 Publish `on` to `wifisense/cmd/away` when everyone leaves and `off` when someone
