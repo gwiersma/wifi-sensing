@@ -144,6 +144,11 @@ class PlanSkeletons {
           track.blend = 0;
         }
         if ((person.body_class ?? null) !== track.body) this.setBody(track, person.body_class ?? null);
+        if ((person.fall_state ?? null) !== track.fallState) {
+          track.fallState = person.fall_state ?? null;
+          track.group.classList.toggle("fall-candidate", track.fallState === "candidate");
+          track.group.classList.toggle("fall-confirmed", track.fallState === "confirmed");
+        }
         const title = this.personLabel(person);
         const detail = this.detailLabel(person);
         if (track.title.textContent !== title) track.title.textContent = title;
@@ -161,6 +166,7 @@ class PlanSkeletons {
       skeletonPart(trail, "path", "trail-segment", { opacity: (0.08 + 0.6 * (i + 1) / TRAIL_SEGMENTS).toFixed(2) }));
     const group = skeletonPart(this.layer, "g", "person-skeleton", { opacity: 0 });
     group.style.color = color;
+    skeletonPart(group, "ellipse", "skeleton-ring", { rx: 36, ry: 13 });
     skeletonPart(group, "ellipse", "skeleton-shadow", { rx: 23, ry: 8 });
     const symbolId = `live-pose-${++this.nextId}`;
     const pose = skeletonPart(group, "g", "skeleton-pose", { id: symbolId });
@@ -176,7 +182,7 @@ class PlanSkeletons {
     const moving = Math.hypot(person.vx, person.vy) > 0.05;
     const track = {
       roomId, group, pose, bones, dots, head, label, title, detail, symbolId, weights,
-      trail, trailPaths, points: [], body: null, pet: null,
+      trail, trailPaths, points: [], body: null, pet: null, fallState: null,
       target: person, posture: person.posture,
       fromWeights: weights, toWeights: weights, blend: 1,
       x: person.x, y: person.y, vx: 0, vy: 0, opacity: 0,
