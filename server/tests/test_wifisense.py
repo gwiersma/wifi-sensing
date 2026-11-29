@@ -4,7 +4,7 @@ import struct
 import numpy as np
 import pytest
 
-from wifisense.config import Config
+from wifisense.config import Config, Zone
 from wifisense.engine import Engine
 from wifisense.protocol import build_packet, parse_packet
 from wifisense.sources.monitor import parse_radiotap, transmitter
@@ -522,3 +522,70 @@ def test_fall_detection_is_opt_in(house):
     ha.client, ha.connected = FakeClient(), True
     ha._publish_discovery()
     assert not any("possible_fall" in k for k in published)
+
+
+# ------------------------------------------------------------------ sleep
+class _FakeTrack:
+    def __init__(self, posture="lying", motion=0.0, breathing=None):
+        self.posture, self.motion, self.breathing_bpm = posture, motion, breathing
+
+
+def test_sleep_state_machine():
+    from wifisense.sleep import ENTER_S, LEAVE_S, BedState, update
+    s, wall = BedState(), 1_800_000_000.0
+    t = 0.0
+    for _ in range(int(ENTER_S) + 2):                       # lying in bed for > ENTER_S
+        t += 1
+        update(s, t, 1.0, wall + t, [_FakeTrack(breathing=14.0)], True, None)
+    assert s.in_bed and s.breathing_bpm == 14.0
+    for _ in range(90):                                     # tossing and turning
+        t += 1
+        update(s, t, 1.0, wall + t, [_FakeTrack(motion=3.0)], True, None)
+    assert s.restlessness > 50
+    for _ in range(60):                                     # out of sight, room still breathing
+        t += 1
+        update(s, t, 1.0, wall + t, [], True, 13.0)
+    assert s.in_bed, "a still sleeper that drops out of tracking stays in bed"
+    for _ in range(int(LEAVE_S) + 2):                       # really gone
+        t += 1
+        update(s, t, 1.0, wall + t, [], False, None)
+    assert not s.in_bed and s.out_of_bed_count == 1
+    update(s, t + 1, 1.0, wall + 24 * 3600, [], False, None)  # next evening
+    assert s.out_of_bed_count == 0
+
+
+def test_sleep_in_bed_zone_with_simulator(tmp_path):
+    from wifisense.evaluate import _advance, _sim_house
+    cfg, eng, sim, t = _sim_house(1, 6)
+    cfg.rooms[0].zones.append(Zone(name="Bed", x=2.8, y=0.4, width=1.8, depth=2.0, bed=True))
+    p = sim.persons["kamer"][0]
+    p.until = t + 1e12
+    t = _advance(cfg, eng, sim, t, 3)
+    eng.start_calibration(20)
+    t = _advance(cfg, eng, sim, t, 25)
+    _freeze(p, 3.7, 1.4, "lying")
+    t = _advance(cfg, eng, sim, t, 45)
+    bed = next(z for z in eng.state["rooms"][0]["zones"] if z["name"] == "Bed")
+    assert bed["bed"] and bed["allow_lying"] and bed["sleep"]["in_bed"]
+    p.present = False                                        # leaves the room
+    t = _advance(cfg, eng, sim, t, 45)
+    bed = next(z for z in eng.state["rooms"][0]["zones"] if z["name"] == "Bed")
+    assert not bed["sleep"]["in_bed"] and bed["sleep"]["out_of_bed_count"] == 1
+
+
+def test_sleep_entities_in_home_assistant(house):
+    from wifisense.mqtt_ha import HomeAssistantMqtt
+    cfg, eng, sim, t0 = house
+    cfg.room("woonkamer").zones.append(Zone(name="Bed", x=0, y=0, width=2, depth=2, bed=True))
+    published = {}
+
+    class FakeClient:
+        def publish(self, topic, payload=None, retain=False):
+            published[topic] = payload
+
+    ha = HomeAssistantMqtt(cfg, lambda *a: None)
+    ha.client, ha.connected = FakeClient(), True
+    ha._publish_discovery()
+    keys = [k for k in published if "/woonkamer_zone_bed_" in k]
+    assert {k.split("/")[-2] for k in keys} >= {"woonkamer_zone_bed_in_bed", "woonkamer_zone_bed_restlessness",
+                                                "woonkamer_zone_bed_breathing", "woonkamer_zone_bed_out_of_bed"}
