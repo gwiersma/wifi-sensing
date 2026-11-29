@@ -1,0 +1,134 @@
+{{- if and .Values.monitor.enabled (not .Values.hostNetwork) }}
+{{- fail "monitor.enabled requires hostNetwork: true" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wifisense.fullname" . }}
+  labels:
+    {{- include "wifisense.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "wifisense.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "wifisense.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if or (not .Values.existingConfigMap) (and .Values.secrets (not .Values.existingSecret)) .Values.podAnnotations }}
+      annotations:
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if not .Values.existingConfigMap }}
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- end }}
+        {{- if and .Values.secrets (not .Values.existingSecret) }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "wifisense.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      hostNetwork: {{ .Values.hostNetwork }}
+      dnsPolicy: {{ ternary "ClusterFirstWithHostNet" "ClusterFirst" .Values.hostNetwork }}
+      {{- $podSec := deepCopy .Values.podSecurityContext }}
+      {{- if .Values.monitor.enabled }}
+      {{- $_ := set $podSec "runAsNonRoot" false }}
+      {{- $_ := set $podSec "runAsUser" 0 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $podSec | nindent 8 }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: wifisense
+          image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- $sec := deepCopy .Values.securityContext }}
+          {{- $caps := default (dict) $sec.capabilities }}
+          {{- $add := default (list) $caps.add }}
+          {{- if .Values.monitor.enabled }}
+          {{- $add = concat $add (list "NET_ADMIN" "NET_RAW") | uniq }}
+          {{- $_ := set $sec "runAsNonRoot" false }}
+          {{- $_ := set $sec "runAsUser" 0 }}
+          {{- end }}
+          {{- $_ := set $caps "add" $add }}
+          {{- if not $add }}{{- $_ := unset $caps "add" }}{{- end }}
+          {{- $_ := set $sec "capabilities" $caps }}
+          securityContext:
+            {{- toYaml $sec | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+              {{- if .Values.hostNetwork }}
+              hostPort: 8080
+              {{- end }}
+            - name: csi
+              containerPort: 5566
+              protocol: UDP
+              {{- if .Values.hostNetwork }}
+              hostPort: 5566
+              {{- end }}
+          env:
+            - name: WIFISENSE_CONFIG
+              value: /config/config.yaml
+            - name: WIFISENSE_DATA_DIR
+              value: /data
+          {{- if or .Values.existingSecret .Values.secrets }}
+          envFrom:
+            - secretRef:
+                name: {{ default (include "wifisense.fullname" .) .Values.existingSecret }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ default (include "wifisense.fullname" .) .Values.existingConfigMap }}
+            items:
+              - key: config.yaml
+                path: config.yaml
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.tmpSizeLimit }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (include "wifisense.fullname" .) .Values.persistence.existingClaim }}

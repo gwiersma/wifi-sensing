@@ -241,6 +241,69 @@ manufacturer `wifisense`). Requires Home Assistant 2024.10 or newer.
 | **Mogelijke val notification** | Sends an actionable notification to a phone with the Companion app when a ruimte's *Mogelijke val* turns on. *OK, reset* presses the ruimte's *Reset fall alarm* button; *Send help*, or no answer within the timeout (default 5 min), runs your escalation actions. Needs `detection.fall_detection: true`. | [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fgwiersma%2Fwifi-sensing%2Fmain%2Fhomeassistant%2Fblueprints%2Ffall_notification.yaml) |
 | **Melding node offline** | Runs your notification action when a selected node stays offline for five minutes by default. Choose a different delay if needed. A node that comes back online before the delay expires cancels the alert. | [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fgwiersma%2Fwifi-sensing%2Fmain%2Fhomeassistant%2Fblueprints%2Fnode_offline_alert.yaml) |
 
+## Kubernetes (Helm)
+
+Installeer vanuit de hoofdmap van de repository met Helm 3 op een
+Kubernetes-cluster zoals k3s.
+
+```bash
+helm upgrade --install wifisense ./charts/wifisense \
+  --namespace wifisense --create-namespace
+```
+
+ESP32-nodes die UDP-broadcasts op poort 5566 sturen, hebben
+`hostNetwork: true` nodig. Dit is de standaardinstelling. De Kubernetes-node
+waarop de pod draait, moet op hetzelfde LAN zitten als de ESP32-nodes. Open
+`http://<pod-node-ip>:8080` voor het dashboard. Stel voor unicast
+`hostNetwork: false` en `service.type: LoadBalancer` of `NodePort` in. Laat de
+ESP32-nodes sturen naar het LoadBalancer-IP op UDP-poort 5566 of naar een
+node-IP op de UDP-NodePort van de Service. De Service biedt ook HTTP via
+TCP-poort 8080 of de HTTP-NodePort.
+
+Gebruik `-f values.yaml` met je eigen instellingen. Zet de serverinstellingen
+onder `config`, of verwijs met `existingConfigMap` naar een ConfigMap met de
+sleutel `config.yaml`. Stel `persistence.size` in voor het volume `/data`, of
+gebruik `persistence.existingClaim` om een bestaande PVC te gebruiken. Bewaar
+MQTT-inloggegevens, OIDC- en sessiegeheimen en API- en OTA-tokens in `secrets`
+of een `existingSecret`. De sleutels in de Secret zijn namen van
+omgevingsvariabelen. Gebruik `WIFISENSE_API_TOKENS` voor een JSON-lijst van
+API-tokenobjecten met `name`, `token` en `role`. Plaats bestaande resources in
+de namespace van de release en herstart de Deployment na een wijziging aan
+een bestaande ConfigMap of Secret. Alle instellingen en Secret-sleutels
+staan in de [chartwaarden](charts/wifisense/values.yaml).
+
+Stel voor Ingress `ingress.enabled`, `ingress.className` (bijvoorbeeld
+`nginx` of `traefik`) en `ingress.host` in. Het pad `/` stuurt het dashboard
+en de WebSocket op `/ws` door. Stel opties voor je controller in via
+`ingress.annotations` en configureer TLS via `ingress.tls`. Stel voor OIDC
+achter Ingress `auth.public_base_url` in op de publieke URL en zet
+`auth.trust_proxy: true` in de serverconfiguratie.
+
+Zet voor een Linux-wifi-adapter in monitormodus `monitor.enabled` aan, laat
+`hostNetwork: true` staan en gebruik `nodeSelector` om de pod op de node met
+de adapter te plaatsen. Stel de interface in via
+`config.sources.monitor.interface`. In deze modus draait de pod als root met
+`NET_ADMIN` en `NET_RAW`.
+
+
+### Beveiligingsinstellingen
+
+De standaardinstellingen van de chart volgen het Kubernetes-*restricted*-profiel voor zover de app dat toelaat:
+- de pod draait non-root (uid/gid 10001) met `seccompProfile: RuntimeDefault` en zonder serviceaccount-token;
+- `allowPrivilegeEscalation: false`, `privileged: false` en **`readOnlyRootFilesystem: true`**, waarbij alleen `/data` (PVC) en een kleine `/tmp` schrijfbaar zijn;
+- **`capabilities.drop: [ALL]`**.
+
+Alles is aan te passen via `podSecurityContext` en `securityContext` in `values.yaml`.
+
+Er is **één uitzondering**: `monitor.enabled: true` voegt `NET_ADMIN` en `NET_RAW` toe en draait als root, omdat een WiFi-adapter in monitor mode een raw socket nodig heeft. Laat dit uit als je die bron niet gebruikt.
+
+`networkPolicy.enabled` beperkt:
+- HTTP tot `httpFrom`;
+- UDP 5566 tot `csiFrom`;
+- uitgaand verkeer, optioneel, tot DNS plus je eigen regels (MQTT, OIDC).
+
+De meeste CNI's handhaven NetworkPolicies niet voor `hostNetwork`-pods; ze werken dus alleen met `hostNetwork: false`. `hostNetwork`/`hostPort` voldoen niet aan de *baseline*-Pod-Security-Standard. Gebruik met de standaardinstelling een namespace met het label `pod-security.kubernetes.io/enforce=privileged`, of `hostNetwork: false` met een LoadBalancer/NodePort-Service; dat werkt onder *restricted*.
+
 ## Authenticatie (OIDC)
 
 > [!WARNING]

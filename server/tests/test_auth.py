@@ -658,6 +658,32 @@ def test_env_overrides_secrets(monkeypatch, tmp_path):
     assert cfg.auth.oidc.client_secret == "from-env" and cfg.auth.session_secret == "z" * 40
 
 
+def test_api_token_env_overrides_config(monkeypatch, tmp_path):
+    from wifisense.config import load_config
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(json.dumps({"auth": {"api_tokens": [{"name": "viewer", "token": VIEWER_TOKEN}]}}))
+    monkeypatch.delenv("WIFISENSE_API_TOKENS", raising=False)
+    assert load_config(config_path).auth.api_tokens[0].token == VIEWER_TOKEN
+
+    monkeypatch.setenv("WIFISENSE_API_TOKENS", json.dumps([{"name": "script", "token": ADMIN_TOKEN, "role": "admin"}]))
+    token, = load_config(config_path).auth.api_tokens
+    assert (token.name, token.token, token.role) == ("script", ADMIN_TOKEN, "admin")
+
+    monkeypatch.setenv("WIFISENSE_API_TOKENS", "[]")
+    assert load_config(config_path).auth.api_tokens == []
+
+
+@pytest.mark.parametrize("raw", ["secret-marker", '[{"name":"test","token":"secret-marker"}]'])
+def test_invalid_api_token_env_error_does_not_expose_value(monkeypatch, raw):
+    from wifisense.config import load_config
+
+    monkeypatch.setenv("WIFISENSE_API_TOKENS", raw)
+    with pytest.raises(ValueError, match="WIFISENSE_API_TOKENS") as error:
+        load_config(None)
+    assert "secret-marker" not in str(error.value)
+
+
 # ----------------------------------------------------------- mode: none
 def test_mode_none_is_unchanged(tmp_path):
     cfg = Config.model_validate({"data_dir": str(tmp_path),

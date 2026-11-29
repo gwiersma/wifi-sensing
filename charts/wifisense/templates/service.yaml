@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "wifisense.fullname" . }}
+  labels:
+    {{- include "wifisense.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "wifisense.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+      {{- with .Values.service.httpNodePort }}
+      nodePort: {{ . }}
+      {{- end }}
+    - name: csi
+      port: 5566
+      targetPort: csi
+      protocol: UDP
+      {{- with .Values.service.csiNodePort }}
+      nodePort: {{ . }}
+      {{- end }}

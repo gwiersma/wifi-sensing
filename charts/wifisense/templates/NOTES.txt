@@ -1,0 +1,19 @@
+{{- if .Values.ingress.enabled }}
+Open {{ ternary "https" "http" .Values.ingress.tls.enabled }}://{{ .Values.ingress.host }} for the dashboard.
+{{- else if .Values.hostNetwork }}
+Open http://<pod-node-ip>:8080 for the dashboard.
+{{- else }}
+Forward the dashboard port and open http://localhost:8080.
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "wifisense.fullname" . }} 8080:http
+{{- end }}
+
+{{- if .Values.hostNetwork }}
+ESP32 nodes can send UDP broadcasts to port 5566 on the LAN of the pod's node.
+{{- else if eq .Values.service.type "LoadBalancer" }}
+Point ESP32 nodes at the Service's external IP on UDP port 5566.
+{{- else if eq .Values.service.type "NodePort" }}
+Find the CSI UDP port with the command below, then point ESP32 nodes at that port on a node IP.
+  kubectl -n {{ .Release.Namespace }} get svc {{ include "wifisense.fullname" . }} -o jsonpath='{.spec.ports[?(@.name=="csi")].nodePort}'
+{{- else }}
+For ESP32 unicast on the LAN, use a LoadBalancer or NodePort Service.
+{{- end }}
