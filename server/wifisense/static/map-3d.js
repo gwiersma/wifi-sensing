@@ -179,7 +179,12 @@ class Map3D {
           zones: showZones ? roomZones(r, "zones").map((z) => ({ ...clip(z), name: z.name, occupied: !!z.occupied })).filter((z) => z.x0 != null) : [],
           privacy: showPrivacy ? effectiveExclusions(r).map(clip).filter(Boolean) : [],
           fall: r.possible_fall && r.fall ? { x: r.plan_x + r.fall.x, y: r.plan_y + r.fall.y } : null,
+          presence: r.presence,
         };
+        // Occupied without a position (2 nodes, someone still): say so on the floor label.
+        const unlocated = unlocatedCount(r);
+        room.label = unlocated ? `${r.name} · ${unlocated} · ${t("positionUnknown")}` : r.name;
+        room.labelWidth = this.ctx.measureText(room.label).width + 4;
         rooms.push(room);
         roomById.set(r.id, room);
         for (const b of boxes) { slabs.push({ b, room }); fx0 = Math.min(fx0, b.x0); fy1 = Math.max(fy1, b.y1); }
@@ -252,7 +257,7 @@ class Map3D {
       const dw = ctx.measureText(detail).width;
       people.push({
         kind: 1, key: 0, tr, room, color: color(person.id), title, detail, lw: Math.max(tw, dw) + 14,
-        pet: tr.body === "pet", child: tr.body === "child",
+        pet: tr.body === "pet", child: tr.body === "child", dim: tr.dim ? 0.45 : 1,
       });
     }
     this.rooms = rooms; this.slabs = slabs; this.walls = walls; this.nodes = nodes; this.links = links;
@@ -540,6 +545,9 @@ class Map3D {
       this.quad(b.x0, b.y0, z, b.x1, b.y0, z, b.x1, b.y1, z, b.x0, b.y1, z);
       ctx.fillStyle = room.color;
       ctx.fill();
+      if (room.presence) {      // same glow as the 2D map's occupied rooms
+        ctx.globalAlpha = 0.22; ctx.fillStyle = th.accent; ctx.fill(); ctx.globalAlpha = 1;
+      }
       // Subtle tile grid.
       ctx.beginPath();
       for (let x = b.x0 + TILE; x < b.x1 - 1e-6; x += TILE) {
@@ -779,7 +787,7 @@ class Map3D {
       const r = radius * (1.1 + (confirmed ? 0 : 0.35 * pulse));
       ctx.beginPath(); ctx.ellipse(this.X, this.Y, r, r * PITCH_SIN, 0, 0, TAU); ctx.stroke();
     }
-    ctx.globalAlpha = tr.opacity;
+    ctx.globalAlpha = tr.opacity * p.dim;
     // Light edging keeps the pose legible over the floor tint.
     const bones = pet ? PET_BONES : HUMAN_BONES;
     ctx.beginPath();
@@ -860,14 +868,14 @@ class Map3D {
       placed.push(box);
 
       const y = box.y0, x = (x0 + x1) / 2;
-      ctx.globalAlpha = tr.opacity * 0.94;
+      ctx.globalAlpha = tr.opacity * p.dim * 0.94;
       ctx.fillStyle = th.panel;
       ctx.beginPath();
       if (ctx.roundRect) ctx.roundRect(x0, y, w, LABEL_HEIGHT, 7); else ctx.rect(x0, y, w, LABEL_HEIGHT);
       ctx.fill();
       ctx.globalAlpha = tr.opacity * (tr.fallState ? 0.4 + 0.6 * pulse : 0.8);
       ctx.strokeStyle = tr.fallState ? th.bad : p.color; ctx.lineWidth = tr.fallState ? 2 : 1.2; ctx.stroke();
-      ctx.globalAlpha = tr.opacity; ctx.fillStyle = th.ink;
+      ctx.globalAlpha = tr.opacity * p.dim; ctx.fillStyle = th.ink;
       ctx.font = "600 11px system-ui, sans-serif"; ctx.fillText(p.title, x, y + 13, w - 14);
       ctx.fillStyle = th.muted; ctx.font = "10px system-ui, sans-serif"; ctx.fillText(p.detail, x, y + 25, w - 14);
     }
@@ -892,7 +900,7 @@ class Map3D {
       if (!slots.length) continue;
       const best = chooseRoomLabelSlot(slots, obstacles, this.roomLabelSlots.get(room.id));
       this.roomLabelSlots.set(room.id, best.slot);
-      ctx.strokeText(room.name, best.x, best.y); ctx.fillText(room.name, best.x, best.y);
+      ctx.strokeText(room.label, best.x, best.y); ctx.fillText(room.label, best.x, best.y);
       obstacles.push(best.box);
     }
   }

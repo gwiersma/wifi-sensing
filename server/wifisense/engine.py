@@ -608,6 +608,8 @@ class RoomRuntime:
             "breathing_confidence": round(t.breathing_conf, 2),
             "fall_state": t.fall_state,
             "body_class": t.body_class, "body_confidence": t.body_conf,
+            # counts as a person for presence/count (undecided tracks need human evidence first)
+            "counted": t.body.counts_as_person(t.body_class),
             "strength": round(t.strength, 2), "features": t.features,
         } for t in sorted(self.tracks, key=lambda t: t.id)]
         zones = []

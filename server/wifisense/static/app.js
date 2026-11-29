@@ -524,12 +524,12 @@ function renderRoomCard() {
   const persons = r.persons.length ? r.persons.map((p) => `
     <div class="p-row" style="color:${color(p.id)}">
       <svg viewBox="-100 -180 200 235" aria-hidden="true"><use href="#${skeletons.glyphId(r.id, p.id)}"/></svg>
-      <div><b>${esc(personLabel(p))}</b> – ${esc(postureLabel(p.posture))}${bodyLabel(p) ? ` · ${esc(bodyLabel(p))}` : ""}${breathingBadge(p)}
+      <div><b>${esc(personLabel(p))}</b> – ${esc(postureLabel(p.posture))}${bodyLabel(p) ? ` · ${esc(bodyLabel(p))}` : ""}${unconfirmed(p) ? ` · ${th("unconfirmed")}` : ""}${breathingBadge(p)}
         <div class="meta">(${fmt(p.x)}, ${fmt(p.y)}) m · ${fmt(p.speed)} m/s · ${esc(I18n.postureMethod(p.method))}</div></div>
       <div class="conf" title="${th("confidence", { percent: Math.round(p.confidence * 100) })}"><i style="width:${clamp(p.confidence * 100, 0, 100)}%"></i></div>
     </div>`).join("") : `<p class="empty">${th(r.presence ? "positionUncertain" : "nobodyDetected")}</p>`;
   renderMarkup(el, `
-    <div class="room-head"><h2>${esc(r.name)}</h2><span class="pill ${r.presence ? "on" : ""}">${th(r.presence ? "occupied" : "empty")}</span></div>
+    <div class="room-head"><h2>${esc(r.name)}</h2>${statusPill(r)}</div>
     <div class="meta empty">${th("roomStats", {
       floor: r.floor, width: fmt(r.width), depth: fmt(r.depth), nodes: r.nodes.length, links: r.links.length,
     })}</div>
@@ -555,6 +555,21 @@ function occupancyHint(room) {
     value: t(`occupancy.${o.class}`), percent: Math.round(o.confidence * 100),
   })}</p>`;
 }
+
+// ---------------------------------------------------------------- room status
+// One presence vocabulary for every view (panel, sheet, 2D and 3D map).
+const unconfirmed = (p) => p.counted === false && p.body_class !== "pet";
+function roomStatus(r) {
+  if (r.presence) return "occupied";
+  return r.persons.some(unconfirmed) ? "checking" : "empty";
+}
+const statusPill = (r) => {
+  const s = roomStatus(r);
+  return `<span class="pill ${s === "occupied" ? "on" : s === "checking" ? "maybe" : ""}">${th(s)}</span>`;
+};
+// Occupied, but (some of) the people have no position: two nodes, or someone still.
+const unlocatedCount = (r) => r.presence
+  ? Math.max(0, r.count - r.persons.filter((p) => !unconfirmed(p) && p.body_class !== "pet").length) : 0;
 
 // ---------------------------------------------------------------- breathing
 const bpm = (v) => v == null ? "–" : t("perMinute", { value: fmt(v) });
@@ -705,7 +720,7 @@ function renderSheet() {
     <div class="sheet-head">
       <svg class="sheet-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-${roomIcon(r)}"/></svg>
       <h2 id="sheet-title">${esc(r.name)}</h2>
-      <span class="pill ${r.presence ? "on" : ""}">${th(r.presence ? "occupied" : "empty")}</span>
+      ${statusPill(r)}
       <button type="button" class="sheet-close" id="sheet-close" aria-label="${th("close")}">×</button>
     </div>
     <dl class="sheet-stats">
