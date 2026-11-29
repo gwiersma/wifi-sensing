@@ -101,6 +101,10 @@ class OccupancyEstimator:
         self._next = float("-inf")
 
     def update(self, now: float, features: list[float] | None) -> None:
+        # Age out old evidence on every call, also without new features: when the
+        # links go silent (nodes unplugged) the estimate must not freeze.
+        while self.steps and now - self.steps[0][0] > WINDOW_S:
+            self.steps.popleft()
         if features is None or now < self._next:
             return
         model = self.model or default_model()
@@ -109,8 +113,6 @@ class OccupancyEstimator:
         self._next = now + STEP_S
         logp = np.log(np.maximum(model.proba(features), PROBA_FLOOR))
         self.steps.append((now, logp))
-        while self.steps and now - self.steps[0][0] > WINDOW_S:
-            self.steps.popleft()
 
     def reset(self) -> None:
         self.steps.clear()
