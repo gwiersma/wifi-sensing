@@ -16,7 +16,7 @@
 #define WS_FEATURE_BREATH_ROWS 3
 #define WS_FEATURE_TOP_K 16
 
-/* WSF1 v2, little-endian. The header is followed by the valid-subcarrier
+/* WSF1 v3, little-endian. The header is followed by the valid-subcarrier
  * bitmap (low bit first), Q12 means, variances scaled by 2^(18-shift),
  * top-k compact column indices, and rows of [age_ms, Q12 amplitudes...].
  * Keep in sync with server/wifisense/protocol.py. */
@@ -34,6 +34,7 @@ typedef struct __attribute__((packed)) {
     uint8_t top_k;
     uint8_t rows;
     uint8_t variance_shift;
+    uint8_t channel;       /* v3: receiver's WiFi channel, as in the WSC1 header */
 } ws_feature_hdr_t;
 
 #define WS_FEATURE_PACKET_CAPACITY (sizeof(ws_feature_hdr_t) + WS_FEATURE_MASK_BYTES + \
@@ -58,10 +59,11 @@ typedef struct {
     uint8_t head;
     bool ranked;
     uint8_t flags;
+    uint8_t channel;
 } ws_feature_window_t;
 
 void ws_features_add(ws_feature_window_t *w, const int8_t *iq, size_t len,
-                     bool first_word_invalid, int8_t rssi, uint8_t flags,
+                     bool first_word_invalid, int8_t rssi, uint8_t flags, uint8_t channel,
                      uint32_t now, uint16_t duration_ms);
 size_t ws_features_finish(ws_feature_window_t *w, uint16_t duration_ms,
                           const uint8_t *rx, const uint8_t *tx, uint8_t *packet);

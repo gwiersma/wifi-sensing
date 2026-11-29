@@ -291,8 +291,38 @@ static void espnow_init(void)
 /* ------------------------------------------------------------------- ping */
 
 #if CONFIG_WS_PING_GATEWAY
+/* Optional installer record at offset 636 (after ws_settings_t and the OTA record).
+ * Keep in sync with flash.js. rate_hz 0 turns pinging off. */
+#define PING_CONFIG_OFFSET 636
+typedef struct {
+    char magic[4];
+    uint8_t rate_hz;
+} ping_config_t;
+
+/* Returns the installer's ping rate, or -1 when the installer did not set one. */
+static int installer_ping_rate(void)
+{
+    const esp_partition_t *partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, 0x40, "ws_config");
+    ping_config_t cfg;
+    if (!partition || esp_partition_read(partition, PING_CONFIG_OFFSET, &cfg, sizeof(cfg)) != ESP_OK ||
+        memcmp(cfg.magic, "WPNG", 4) != 0 || cfg.rate_hz > 50) {
+        return -1;
+    }
+    return cfg.rate_hz;
+}
+
 static void ping_gateway_start(void)
 {
+    int rate = installer_ping_rate();
+    if (rate < 0) {
+        rate = CONFIG_WS_PING_RATE_HZ;
+    }
+    if (rate == 0) {
+        ESP_LOGI(TAG, "gateway ping disabled by installer");
+        return;
+    }
+
     esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip;
     if (!netif || esp_netif_get_ip_info(netif, &ip) != ESP_OK || ip.gw.addr == 0) {
@@ -303,7 +333,7 @@ static void ping_gateway_start(void)
     esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
     ip_addr_set_ip4_u32(&cfg.target_addr, ip.gw.addr);
     cfg.count = ESP_PING_COUNT_INFINITE;
-    cfg.interval_ms = 1000 / CONFIG_WS_PING_RATE_HZ;
+    cfg.interval_ms = 1000 / rate;
     cfg.timeout_ms = 1000;
     cfg.data_size = 1;
     cfg.task_stack_size = 3072;
@@ -480,7 +510,7 @@ static void sender_task(void *arg)
         }
         if (received) {
             ws_features_add(&s_feature_windows[pkt.peer_index], pkt.csi, pkt.hdr.csi_len,
-                            pkt.first_word_invalid, pkt.hdr.rssi, pkt.hdr.flags,
+                            pkt.first_word_invalid, pkt.hdr.rssi, pkt.hdr.flags, pkt.hdr.channel,
                             capture, CONFIG_WS_FEATURE_WINDOW_MS);
         }
 #endif
