@@ -17,8 +17,11 @@ FLAG_FROM_AP = 0x01
 HEADER = struct.Struct("<4sBB6s6sbbBBIHH")
 
 FEATURE_MAGIC = b"WSF1"
-FEATURE_VERSION = 2
-FEATURE_HEADER = struct.Struct("<4sBB6s6sHHhHBBBB")
+FEATURE_VERSION = 3
+FEATURE_VERSIONS = (2, 3)
+# v3 appends the receiver's WiFi channel to the v2 header; v2 nodes are still parsed.
+FEATURE_HEADER_V2 = struct.Struct("<4sBB6s6sHHhHBBBB")
+FEATURE_HEADER = struct.Struct("<4sBB6s6sHHhHBBBBB")
 MAX_SUBCARRIERS = 192
 BREATH_TOP_K = 16
 BREATH_MAX_ROWS = 3
@@ -66,7 +69,7 @@ class FeatureSample:
     channels: np.ndarray         # Breathing columns, indexed into the compact profile
     ages: np.ndarray             # Seconds before the end of the window
     breathing: np.ndarray       # Decimated profiles at those times
-    # WSF1 v2 headers carry no channel byte, so this stays None for parsed packets.
+    # WSF1 v2 headers carry no channel byte, so this stays None for v2 packets.
     channel: int | None = None
 
 
@@ -98,17 +101,21 @@ def build_packet(tx: str, rx: str, rssi: int, csi: np.ndarray, seq: int = 0, fla
 
 
 def _parse_features(data: bytes, t: float) -> FeatureSample | None:
-    if len(data) < FEATURE_HEADER.size:
+    if len(data) < FEATURE_HEADER_V2.size:
         return None
-    (_, version, flags, rx, tx, duration, count, rssi, rssi_std,
-     width, k, rows, variance_shift) = FEATURE_HEADER.unpack_from(data)
-    if (version != FEATURE_VERSION or not 250 <= duration <= 500 or not count
+    version = data[4]
+    header = FEATURE_HEADER if version == 3 else FEATURE_HEADER_V2
+    if version not in FEATURE_VERSIONS or len(data) < header.size:
+        return None
+    (_, _, flags, rx, tx, duration, count, rssi, rssi_std,
+     width, k, rows, variance_shift, *chan) = header.unpack_from(data)
+    if ( not 250 <= duration <= 500 or not count
             or not 4 <= width <= MAX_SUBCARRIERS or k > BREATH_TOP_K
             or rows > min(count, BREATH_MAX_ROWS) or bool(k) != bool(rows)
             or variance_shift > 10 or rssi > 127 * RSSI_SCALE
             or rssi_std > 128 * RSSI_SCALE):
         return None
-    offset = FEATURE_HEADER.size
+    offset = header.size
     mask_len = (width + 7) // 8
     if len(data) < offset + mask_len:
         return None
@@ -132,22 +139,31 @@ def _parse_features(data: bytes, t: float) -> FeatureSample | None:
         rssi / RSSI_SCALE, rssi_std / RSSI_SCALE, mask, moments[0] / PROFILE_SCALE,
         moments[1] * (2 ** variance_shift / VARIANCE_SCALE), channels, ages / 1000,
         measurements[:, 1:].astype(np.float32) / PROFILE_SCALE,
+        channel=(chan[0] or None) if chan else None,
     )
 
 
-def build_feature_packet(sample: FeatureSample) -> bytes:
-    """Encode the same window summary as the firmware for simulation and tests."""
+def build_feature_packet(sample: FeatureSample, version: int = FEATURE_VERSION) -> bytes:
+    """Encode the same window summary as the firmware for simulation and tests.
+
+    ``version=2`` builds the legacy header without a channel byte."""
     s = sample
     tx = bytes.fromhex(s.tx.replace(":", ""))
     rx = bytes.fromhex(s.rx.replace(":", ""))
     shift = 0
     while np.max(s.variance) * (VARIANCE_SCALE >> shift) > 65535 and shift < 10:
         shift += 1
-    header = FEATURE_HEADER.pack(
-        FEATURE_MAGIC, FEATURE_VERSION, FLAG_FROM_AP if s.from_ap else 0, rx, tx,
+    fields = [
+        FEATURE_MAGIC, version, FLAG_FROM_AP if s.from_ap else 0, rx, tx,
         round(s.duration * 1000), s.count, round(s.rssi * RSSI_SCALE),
         round(s.rssi_std * RSSI_SCALE), len(s.valid_mask), len(s.channels), len(s.ages), shift,
-    )
+    ]
+    if version == 3:
+        header = FEATURE_HEADER.pack(*fields, s.channel or 0)
+    elif version == 2:
+        header = FEATURE_HEADER_V2.pack(*fields)
+    else:
+        raise ValueError(f"unsupported WSF1 version {version}")
     mask = np.packbits(s.valid_mask, bitorder="little").tobytes()
     profile = _quantize(s.profile, PROFILE_SCALE)
     variance = _quantize(s.variance, VARIANCE_SCALE >> shift)

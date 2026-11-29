@@ -46,6 +46,8 @@ function configuration() {
   const port = $("port").valueAsNumber;
   const otaUrl = $("ota-url").value.trim();
   const otaToken = $("ota-token").value;
+  const pingText = $("ping-rate").value.trim();
+  const pingRate = pingText === "" ? null : Number(pingText);
   if (ssid.length > 32) {
     throw new InstallerError("flash.invalidSsid");
   }
@@ -59,15 +61,25 @@ function configuration() {
     throw new InstallerError("flash.invalidBssid");
   }
 
+  if (pingRate !== null && !(Number.isInteger(pingRate) && pingRate >= 0 && pingRate <= 50)) {
+    throw new InstallerError("flash.invalidPing");
+  }
+
   // USB installer record shared with ws_settings_t in firmware/main/main.c.
-  const data = new Uint8Array(otaUrl || otaToken ? 636 : 375);
+  // Optional records follow it: WOTA at 375 (261 bytes), WPNG at 636 (5 bytes).
+  const data = new Uint8Array(pingRate !== null ? 641 : otaUrl || otaToken ? 636 : 375);
   data.set(encoder.encode("WSCF"));
   data.set(ssid, 4);
   data.set(password, 37);
   data.set(encoder.encode(host), 101);
   data.set(encoder.encode(bssid), 355);
   new DataView(data.buffer).setUint16(373, port, true);
-  if (data.length > 375) {
+  if (pingRate !== null) {
+    // Optional record shared with ping_config_t in firmware/main/main.c: magic, rate in Hz (0 = off).
+    data.set(encoder.encode("WPNG"), 636);
+    data[640] = pingRate;
+  }
+  if (otaUrl || otaToken) {
     let url;
     try { url = new URL(otaUrl); } catch { throw new InstallerError("flash.invalidOta"); }
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
@@ -128,7 +140,7 @@ function parseBundle(bundle, target, config) {
   const otaImage = images[3];
   if (Boolean(otaData) !== Boolean(otaImage) ||
       (otaImage && (otaImage.address !== otaData.address || otaImage.data.length !== otaData.size))) throw invalid();
-  if (!otaData && config.length > 375) throw new InstallerError("flash.noOtaBundle");
+  if (!otaData && config[375] === 0x57 && config[376] === 0x4f) throw new InstallerError("flash.noOtaBundle");
   images.push({ address: configAddress, data: config });
   const sorted = [...images].sort((a, b) => a.address - b.address);
   let end = 0;
