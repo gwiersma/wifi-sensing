@@ -1139,6 +1139,15 @@ class Engine:
         self._save_calibration_times()
         log.info("Calibration complete: %d links", len(updated))
 
+    def _drift_hold_keys(self) -> set:
+        """Links that must not follow drift: rooms (or floors) where someone may be
+        still, i.e. breathing was found or someone is in bed (previous tick)."""
+        hold = set()
+        for rt in [*self.rooms.values(), *self.floor_runtimes.values()]:
+            if rt.breathing_bpm is not None or any(b.in_bed for b in rt.beds.values()):
+                hold.update(rt.keys)
+        return hold
+
     def _update_auto_calibration(self, now: float) -> None:
         empty = self.away and self.rooms and all(
             not rt.presence and any(self.links[key].baseline is not None for key in rt.keys)
@@ -1202,6 +1211,7 @@ class Engine:
 
         automatic = self.calibration is not None and self.calibration["automatic"]
         scores: dict[tuple, LinkScore] = {}
+        hold = self._drift_hold_keys()
         for key, link in self.links.items():
             if now - link.last_t > det.link_timeout_s:
                 continue
@@ -1215,7 +1225,8 @@ class Engine:
             sc = link.score(f)
             scores[key] = sc
             if not automatic:
-                link.update_auto_baseline(f, sc, det.tick_hz, det.baseline_adapt_s)
+                link.update_auto_baseline(f, sc, det.tick_hz, det.baseline_adapt_s,
+                                          now, det.drift_after_s, key not in hold)
 
         calibrating = self.calibration is not None and not automatic
         if calibrating and now >= self.calibration["until"]:

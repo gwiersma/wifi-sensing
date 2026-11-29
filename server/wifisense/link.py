@@ -92,6 +92,7 @@ class Link:
     _calib: list | None = None
     summaries: deque[FeatureSample] = field(default_factory=deque)
     _summary_cache: tuple[float, LinkFeatures | None] | None = field(default=None, init=False)
+    _still_since: float | None = field(default=None, init=False)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -245,6 +246,7 @@ class Link:
     # -------------------------------------------------------------- baseline
     def start_calibration(self) -> None:
         self._calib = []
+        self._still_since = None
 
     def collect_calibration(self, f: LinkFeatures) -> None:
         if self._calib is not None:
@@ -257,9 +259,17 @@ class Link:
         self.baseline = _baseline_from(feats, calibrated=True)
         return True
 
-    def update_auto_baseline(self, f: LinkFeatures, sc: LinkScore, tick_hz: float, adapt_s: float) -> None:
+    def update_auto_baseline(self, f: LinkFeatures, sc: LinkScore, tick_hz: float, adapt_s: float,
+                             now: float | None = None, drift_after_s: float = 0.0,
+                             drift_ok: bool = False) -> None:
         """Without explicit calibration, build a baseline from the first ~30 s
-        and then adjust it very slowly when the link is quiet."""
+        and then adjust it very slowly when the link is quiet.
+
+        Quiet means a low total score, so a drifted baseline (a moved chair, a
+        closed door, the router changing power) would lock in "occupied"
+        forever. Therefore a link with no motion at all for ``drift_after_s``
+        follows its static level too, unless the engine says someone may be
+        lying or sitting still there (``drift_ok`` False: breathing or in bed)."""
         if self.baseline is None:
             self._auto.append(f)
             if len(self._auto) >= max(10, int(30 * tick_hz)):
@@ -269,7 +279,16 @@ class Link:
                 self._auto = []
             return
         b = self.baseline
-        if sc.total > 1.0 or b.profile.shape != f.profile.shape:
+        if b.profile.shape != f.profile.shape:
+            return
+        if now is not None and drift_after_s > 0:
+            if sc.motion > 0.0 or not drift_ok:
+                self._still_since = None
+            elif self._still_since is None:
+                self._still_since = now
+        drifting = (self._still_since is not None and now is not None
+                    and now - self._still_since >= drift_after_s)
+        if sc.total > 1.0 and not drifting:
             return
         a = 1.0 / max(adapt_s * tick_hz, 1.0)
         b.profile = (1 - a) * b.profile + a * f.profile
