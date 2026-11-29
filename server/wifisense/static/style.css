@@ -17,7 +17,7 @@
   --truth: #2f9e6a;
   --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 14px rgba(0,0,0,.05);
   --map-bg: #e9e6df;
-  --d3-bg: #e3e0d8; --d3-wall-x: #5a606a; --d3-wall-y: #484d56; --d3-wall-top: #9aa1ab; --d3-slab: #8c877d;
+  --d3-bg: #e3e0d8; --d3-wall-x: #83848c; --d3-wall-y: #666973; --d3-wall-top: #c7c9d0; --d3-slab: #8c877d;
   --wall: #3a3f46;
   --rc-0: #f6dcc4; --rc-1: #cfe3f5; --rc-2: #d6ecd2; --rc-3: #f3d3d8;
   --rc-4: #e2d7f3; --rc-5: #f5e7bf; --rc-6: #cbeae8; --rc-7: #ecd6e9;
@@ -29,7 +29,7 @@
     --room: #1a1e23; --room-on: #2a2419; --zone: #5b5f66; --shadow: none; color-scheme: dark;
     --shared-wall: #62bdc1;
     --map-bg: #101317; --wall: #c9ced6;
-    --d3-bg: #0d1013; --d3-wall-x: #343a43; --d3-wall-y: #272c33; --d3-wall-top: #6a7380; --d3-slab: #1a1e24;
+    --d3-bg: #0d1013; --d3-wall-x: #4d5664; --d3-wall-y: #353d49; --d3-wall-top: #8994a6; --d3-slab: #242931;
     --rc-0: #4a3a2c; --rc-1: #2b3d50; --rc-2: #2e4430; --rc-3: #4b3136;
     --rc-4: #3b3350; --rc-5: #4a4229; --rc-6: #24443f; --rc-7: #46314a;
   }
@@ -39,7 +39,7 @@
   --room: #1a1e23; --room-on: #2a2419; --zone: #5b5f66; --shadow: none; color-scheme: dark;
   --shared-wall: #62bdc1;
   --map-bg: #101317; --wall: #c9ced6;
-  --d3-bg: #0d1013; --d3-wall-x: #343a43; --d3-wall-y: #272c33; --d3-wall-top: #6a7380; --d3-slab: #1a1e24;
+  --d3-bg: #0d1013; --d3-wall-x: #4d5664; --d3-wall-y: #353d49; --d3-wall-top: #8994a6; --d3-slab: #242931;
   --rc-0: #4a3a2c; --rc-1: #2b3d50; --rc-2: #2e4430; --rc-3: #4b3136;
   --rc-4: #3b3350; --rc-5: #4a4229; --rc-6: #24443f; --rc-7: #46314a;
 }
@@ -138,7 +138,7 @@ button, select, input { font: inherit; color: inherit; }
 .plan-3d:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .map.mode-3d .plan { display: none; }
 .map.mode-3d { background: var(--d3-bg); }
-.view-3d .only-2d { display: none; }
+.view-3d .only-2d:not(:has(#opt-heat)) { display: none; }
 .view-toggle { display: inline-flex; align-items: center; gap: 4px; }
 .view-toggle button[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
 .view-toggle button:disabled { opacity: .5; cursor: not-allowed; }

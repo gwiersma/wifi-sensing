@@ -279,16 +279,12 @@ class PlanSkeletons {
     const visible = [...this.tracks.values()].filter((tr) => tr.present && this.origins.has(tr.roomId));
     for (const track of visible.sort((a, b) => a.y - b.y || a.x - b.x)) {
       const at = this.anchor(track);
-      let shift = 0;
-      for (let i = 0; i < 4; i++) {
-        const box = this.labelBox(track, at, k, shift);
-        const hit = placed.find((b) => box.x0 < b.x1 && b.x0 < box.x1 && box.y0 < b.y1 && b.y0 < box.y1);
-        if (!hit) break;
-        shift = hit.y1 - at.y - track.labelBase + 2 * k;
-      }
+      const initial = this.labelBox(track, at, k, 0);
+      const box = stackLabelBox(initial, placed, 2 * k);
+      const shift = box.y0 - initial.y0;
       track.labelShift += (shift - track.labelShift) * (1 - Math.exp(-dt * 10));
       if (Math.abs(track.labelShift - shift) < 0.5) track.labelShift = shift;
-      placed.push(this.labelBox(track, at, k, shift));
+      placed.push(box);
       track.label.setAttribute("transform", `translate(0 ${(track.labelBase + track.labelShift).toFixed(1)})`);
     }
   }
