@@ -1,4 +1,4 @@
-"""Compute a disturbance score from raw CSI and RSSI for each link.
+"""Compute a disturbance score from CSI profiles and RSSI for each link.
 
 A person on or near the line between a transmitter and receiver changes
 the channel in two ways.
@@ -14,10 +14,12 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from math import floor
 
 import numpy as np
 
-from .protocol import Sample
+from .breathing import link_series
+from .protocol import FeatureSample, Sample
 
 EPS = 1e-6
 NOISE_Z = 2.0
@@ -88,6 +90,8 @@ class Link:
     _auto: list = field(default_factory=list)
         # Samples collected during calibration
     _calib: list | None = None
+    summaries: deque[FeatureSample] = field(default_factory=deque)
+    _summary_cache: tuple[float, LinkFeatures | None] | None = field(default=None, init=False)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -97,8 +101,20 @@ class Link:
     def rssi_only(self) -> bool:
         return self.n_sub == 1
 
+    @property
+    def last_rssi(self) -> float | None:
+        """RSSI of the newest raw sample or feature window."""
+        if self.samples:
+            return self.samples[-1][2]
+        if self.summaries:
+            return self.summaries[-1].rssi
+        return None
+
     # ---------------------------------------------------------------- ingest
-    def add(self, s: Sample) -> None:
+    def add(self, s: Sample | FeatureSample) -> None:
+        if isinstance(s, FeatureSample):
+            self._add_summary(s)
+            return
         amp = s.amplitude
         if self.n_sub is None:
             self.n_sub = len(amp)
@@ -115,19 +131,56 @@ class Link:
                     return
             a = amp[self.valid_mask]
             profile = (a / (a.mean() + EPS)).astype(np.float32)  # Remove AGC gain.
-        if self.last_t:
-            dt = s.t - self.last_t
-            if dt > 0:
-                self.rate_hz = 0.9 * self.rate_hz + 0.1 * (1.0 / dt)
-        self.last_t = s.t
-        self.count += 1
-        self.from_ap = self.from_ap or s.from_ap
+        if self.summaries:
+            self.summaries.clear()
+            self._summary_cache = None
+        self._record(s, 1)
         self.samples.append((s.t, profile, s.rssi))
         while self.samples and s.t - self.samples[0][0] > self.buffer_s:
             self.samples.popleft()
 
+    def _record(self, s: Sample | FeatureSample, count: int) -> None:
+        if self.last_t:
+            dt = s.t - self.last_t
+            if dt > 0:
+                self.rate_hz = 0.9 * self.rate_hz + 0.1 * (count / dt)
+        self.last_t = s.t
+        self.count += count
+        self.from_ap = self.from_ap or s.from_ap
+
+    def _add_summary(self, s: FeatureSample) -> None:
+        if self.summaries and s.t <= self.last_t:
+            return
+        if self.n_sub != len(s.valid_mask) or not np.array_equal(self.valid_mask, s.valid_mask):
+            if self.n_sub is not None:
+                self.baseline = None
+                self._auto.clear()
+                if self._calib is not None:
+                    self._calib.clear()
+            self.summaries.clear()
+            self.valid_mask = s.valid_mask
+            self.n_sub = len(s.valid_mask)
+        self.samples.clear()
+        self._record(s, s.count)
+        self.summaries.append(s)
+        self._summary_cache = None
+        while s.t - self.summaries[0].t > self.buffer_s:
+            self.summaries.popleft()
+
+    def breathing_series(self, now: float, window_s: float) -> np.ndarray | None:
+        return link_series(self.samples, now, window_s, summaries=self.summaries)
+
     # -------------------------------------------------------------- features
     def features(self, now: float, window_s: float) -> LinkFeatures | None:
+        if self.summaries:
+            latest = self.summaries[-1]
+            if 0 <= now - latest.t < latest.duration:
+                # Hold the latest complete analysis window until the next
+                # report is due, then start aging it out.
+                if self._summary_cache is None or self._summary_cache[0] != window_s:
+                    self._summary_cache = (window_s, self._summary_features(latest.t, window_s))
+                return self._summary_cache[1]
+            return self._summary_features(now, window_s)
         rows = [(p, r) for (t, p, r) in self.samples if now - t <= window_s]
         if len(rows) < 4:
             return None
@@ -139,6 +192,37 @@ class Link:
             # Average the temporal standard deviation across subcarriers.
             motion = float(P.std(axis=0).mean())
         return LinkFeatures(motion=motion, profile=P.mean(axis=0), rssi=float(R.mean()), n=len(rows))
+
+    def _summary_features(self, end: float, window_s: float) -> LinkFeatures | None:
+        # Pool population moments, including variance between window means.
+        # Estimate raw sample counts at partial boundaries using uniform
+        # spacing ending at the report time. Include the sample at the cutoff,
+        # as the raw path does.
+        cutoff = end - window_s
+        n = 0
+        rssi = 0.0
+        total = square = None
+        for s in reversed(self.summaries):
+            if s.t < cutoff:
+                break
+            period = s.duration / s.count
+            oldest = min(s.count - 1, floor((s.t - cutoff) / period))
+            newest = max(0, -floor((end - s.t + 1e-6) / period))
+            weight = oldest - newest + 1
+            end = s.t - s.duration
+            if weight <= 0:
+                continue
+            mean = weight * s.profile
+            second = weight * (s.variance + s.profile ** 2)
+            total = mean if total is None else total + mean
+            square = second if square is None else square + second
+            n += weight
+            rssi += weight * s.rssi
+        if n < 4 or total is None or square is None:
+            return None
+        profile = total / n
+        variance = np.maximum(square / n - profile ** 2, 0)
+        return LinkFeatures(float(np.sqrt(variance).mean()), profile, rssi / n, n)
 
     def score(self, f: LinkFeatures) -> LinkScore:
         b = self.baseline

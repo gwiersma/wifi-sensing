@@ -15,14 +15,14 @@ import numpy as np
 
 from .config import Area, Config, Floor, FloorPlan, Node, Room
 from .activity import ActivityMap
-from .breathing import estimate, link_series
+from .breathing import estimate
 from .sleep import BedState, update as sleep_update
 
 BED_MARGIN = 0.6   # m around a bed zone that still counts as in bed
 from .i18n import t as tr
 from .link import Baseline, Link, LinkScore
 from .posture import POSTURES, PostureFeatures, PostureModel, features_dict
-from .protocol import Sample
+from .protocol import FeatureSample, Sample
 from .sources.radar import RadarStore, RadarTeacher, presence_evidence, vitals
 from .tomography import Tomography
 
@@ -391,7 +391,7 @@ class RoomRuntime:
             window = min(det.breathing_window_s, still_for)
             if window < min_window:
                 return None
-            series = [(link_series(links[k].samples, now, window), w)
+            series = [(links[k].breathing_series(now, window), w)
                       for k, w in weighted_keys if k in links]
             return estimate([(x, w) for x, w in series if x is not None])
 
@@ -874,12 +874,13 @@ class Engine:
         return link
 
     # -------------------------------------------------------------- ingest
-    def ingest(self, s: Sample) -> None:
+    def ingest(self, s: Sample | FeatureSample) -> None:
         with self.lock:
             link = self.links.get((s.tx, s.rx))
             if link is None:
                 link = self.links[(s.tx, s.rx)] = self._new_link(s.tx, s.rx)
-                log.info("New link %s -> %s (%d subcarriers)", s.tx, s.rx, len(s.amplitude))
+                width = len(s.valid_mask) if isinstance(s, FeatureSample) else len(s.amplitude)
+                log.info("New link %s -> %s (%d subcarriers)", s.tx, s.rx, width)
             link.add(s)
             self.node_seen[s.rx] = s.t
             if not s.from_ap:
@@ -1112,7 +1113,7 @@ class Engine:
                 "tx": tx, "rx": rx, "tx_name": names.get(tx, tx), "rx_name": names.get(rx, rx),
                 "rooms": link_rooms, "online": now - l.last_t <= self.det.link_timeout_s,
                 "rate": round(l.rate_hz, 1), "subcarriers": l.n_sub,
-                "rssi": round(l.samples[-1][2], 1) if l.samples else None,
+                "rssi": None if l.last_rssi is None else round(l.last_rssi, 1),
                 "calibrated": bool(l.baseline and l.baseline.calibrated),
                 "baseline": l.baseline is not None,
                 "motion": round(sc.motion, 2) if sc else None,

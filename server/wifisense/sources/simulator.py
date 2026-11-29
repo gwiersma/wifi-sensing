@@ -10,13 +10,16 @@ import asyncio
 import logging
 import time
 import zlib
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
 import numpy as np
 
 from ..config import Config, Node
-from ..protocol import Sample, build_packet, parse_packet
+from ..protocol import (
+    BREATH_MAX_ROWS, BREATH_TOP_K, FeatureSample, Sample, build_feature_packet, build_packet, parse_packet,
+)
 
 log = logging.getLogger(__name__)
 
@@ -133,14 +136,66 @@ class SimPerson:
         self.target = (self.rng.uniform(0.5, w - 0.5), self.rng.uniform(0.5, d - 0.5))
 
 
+@dataclass
+class _FeatureWindow:
+    end: float
+    duration: float
+    valid_mask: np.ndarray | None = None
+    variability: np.ndarray | None = None
+    profiles: list[np.ndarray] = field(default_factory=list)
+    rssis: list[float] = field(default_factory=list)
+    breathing: deque[tuple[float, np.ndarray]] = field(default_factory=lambda: deque(maxlen=BREATH_MAX_ROWS))
+    next_breath: float = 0.0
+
+    def add(self, s: Sample) -> None:
+        if self.valid_mask is None:
+            self.valid_mask = s.amplitude > 1.0
+        a = s.amplitude[self.valid_mask]
+        profile = a / max(float(a.mean()), 1e-6)
+        self.profiles.append(profile)
+        self.rssis.append(s.rssi)
+        if s.t >= self.next_breath - 1e-7:
+            if not self.next_breath:
+                self.next_breath = s.t
+            while self.next_breath <= s.t + 1e-7:
+                self.next_breath += 0.2
+            self.breathing.append((max(self.end - s.t, 0.0), profile))
+
+    def packet(self, tx: str, rx: str) -> bytes:
+        p = np.stack(self.profiles)
+        variance = p.var(axis=0)
+        if self.variability is None:
+            self.variability = variance.copy()
+        else:
+            self.variability += 0.05 * (variance - self.variability)
+        if self.breathing:
+            ages, rows = zip(*self.breathing)
+            channels = np.argsort(-self.variability, kind="stable")[:BREATH_TOP_K]
+            breathing = np.stack(rows)[:, channels]
+        else:
+            ages, channels, breathing = (), np.empty(0, int), np.empty((0, 0))
+        sample = FeatureSample(
+            tx, rx, self.end, False, self.duration, len(p), float(np.mean(self.rssis)),
+            float(np.std(self.rssis)), self.valid_mask, p.mean(axis=0), variance,
+            channels, np.array(ages), breathing,
+        )
+        self.end += self.duration
+        self.profiles.clear()
+        self.rssis.clear()
+        self.breathing.clear()
+        return build_feature_packet(sample)
+
+
 class Simulator:
     """Simulate all rooms. People stay in their assigned rooms, occasionally
     leaving and returning."""
 
-    def __init__(self, cfg: Config, sink: Callable[[Sample], None],
-                 truth: Callable[[str, list[dict]], None], seed: int = 1, start: float | None = None):
+    def __init__(self, cfg: Config, sink: Callable[[Sample | FeatureSample], None],
+                 truth: Callable[[str, list[dict]], None], seed: int = 1, start: float | None = None,
+                 *, datagram_sink: Callable[[bytes, float], None] | None = None):
         self.cfg = cfg
         self.sink = sink
+        self.datagram_sink = datagram_sink or self._receive
         self.truth = truth
         self.rng = np.random.default_rng(seed)
         start = time.monotonic() if start is None else start
@@ -152,6 +207,8 @@ class Simulator:
             # Keep the room empty for the first ~30 s to establish the automatic baseline.
             p.present, p.until = False, start + 35 + 8 * len(self.persons[room.id])
             self.persons[room.id].append(p)
+        self._feature_windows: dict[tuple[str, str], _FeatureWindow] = {}
+        self._start = start
         self._profiles: dict[tuple[str, str], tuple[np.ndarray, float]] = {}
 
     def _base(self, tx: str, rx: str) -> tuple[np.ndarray, float]:
@@ -211,6 +268,29 @@ class Simulator:
         iq[1::2] = amp * np.cos(ph)   # real
         return build_packet(a.mac, b.mac, int(np.clip(rssi, -100, -10)), np.round(iq).clip(-127, 127))
 
+    def _receive(self, packet: bytes, now: float) -> None:
+        s = parse_packet(packet, now)
+        if s is not None:
+            self.sink(s)
+
+    def _summarize(self, packet: bytes, now: float) -> None:
+        s = parse_packet(packet, now)
+        if not isinstance(s, Sample):
+            return
+        key = (s.tx, s.rx)
+        window = self._feature_windows.get(key)
+        if window is None:
+            duration = self.cfg.sources.simulator.feature_window_ms / 1000
+            window = self._feature_windows[key] = _FeatureWindow(self._start + duration, duration)
+        if now > window.end + 1e-7:
+            if window.profiles:
+                self.datagram_sink(window.packet(*key), now)
+            while now > window.end + 1e-7:
+                window.end += window.duration
+        window.add(s)
+        if now >= window.end - 1e-7:
+            self.datagram_sink(window.packet(*key), now)
+
     def step(self, now: float, dt: float) -> None:
         for room in self.cfg.rooms:
             persons = self.persons[room.id]
@@ -220,9 +300,11 @@ class Simulator:
             for a in nodes:
                 for b in nodes:
                     if a is not b:
-                        s = parse_packet(self.sample(a, b, persons, now), now)
-                        if s:
-                            self.sink(s)
+                        packet = self.sample(a, b, persons, now)
+                        if self.cfg.sources.simulator.features:
+                            self._summarize(packet, now)
+                        else:
+                            self.datagram_sink(packet, now)
             self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.truth_posture,
                                   "fallen": p.fall_time is not None,
                                   "breathing_bpm": None if p.posture in ("walking", "falling")

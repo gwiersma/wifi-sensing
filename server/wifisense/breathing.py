@@ -31,8 +31,10 @@ class BreathingEstimate:
     confidence: float    # 0..1
 
 
-def link_series(samples, now: float, window_s: float, fs: float = FS) -> np.ndarray | None:
+def link_series(samples, now: float, window_s: float, fs: float = FS, *, summaries=()) -> np.ndarray | None:
     """Uniformly resampled amplitude profiles (n_samples x n_subcarriers) of one link."""
+    if summaries:
+        return _summary_series(summaries, now, window_s, fs)
     rows = [(t, p) for (t, p, _r) in samples if now - t <= window_s]
     if len(rows) < 0.5 * window_s * fs:
         return None
@@ -48,6 +50,38 @@ def link_series(samples, now: float, window_s: float, fs: float = FS) -> np.ndar
     t0, t1 = times[idx], times[idx + 1]
     w = ((grid - t0) / np.maximum(t1 - t0, 1e-9))[:, None]
     return profiles[idx] * (1 - w) + profiles[idx + 1] * w
+
+
+def _summary_series(summaries, now: float, window_s: float, fs: float) -> np.ndarray | None:
+    # Preserve tone identity when a tone drops out of the top k. Interpolate
+    # short gaps in well-covered tones and discard sparsely sampled tones.
+    rows = [s for s in summaries if s.t >= now - window_s and len(s.ages)]
+    if not rows:
+        return None
+    width = len(rows[-1].profile)
+    times = np.concatenate([s.t - s.ages for s in rows])
+    order = np.argsort(times, kind="stable")
+    times = times[order]
+    values = np.full((len(times), width), np.nan, dtype=np.float32)
+    offset = 0
+    for s in rows:
+        values[offset:offset + len(s.ages), s.channels] = s.breathing
+        offset += len(s.ages)
+    inside = times >= now - window_s
+    times, values = times[inside], values[order[inside]]
+    if len(times) < 2 or times[-1] - times[0] < 0.8 * window_s:
+        return None
+    grid = np.arange(times[0], times[-1], 1.0 / fs)
+    series = []
+    for channel in values.T:
+        present = np.isfinite(channel)
+        if present.sum() < 2 * window_s:
+            continue
+        t = times[present]
+        if t[-1] - t[0] < 0.8 * window_s or np.diff(t).max() > 2.0:
+            continue
+        series.append(np.interp(grid, t, channel[present]))
+    return np.stack(series, axis=1) if len(series) >= 4 else None
 
 
 def _spectrum(x: np.ndarray, fs: float) -> tuple[np.ndarray, np.ndarray]:

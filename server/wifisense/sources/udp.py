@@ -6,13 +6,13 @@ import logging
 import time
 from typing import Callable
 
-from ..protocol import Sample, parse_packet
+from ..protocol import FeatureSample, Sample, parse_packet
 
 log = logging.getLogger(__name__)
 
 
 class _Proto(asyncio.DatagramProtocol):
-    def __init__(self, sink: Callable[[Sample], None]):
+    def __init__(self, sink: Callable[[Sample | FeatureSample], None]):
         self.sink = sink
         self.bad = 0
 
@@ -26,7 +26,7 @@ class _Proto(asyncio.DatagramProtocol):
         self.sink(s)
 
 
-async def start_udp(host: str, port: int, sink: Callable[[Sample], None]):
+async def start_udp(host: str, port: int, sink: Callable[[Sample | FeatureSample], None]):
     loop = asyncio.get_running_loop()
     transport, _ = await loop.create_datagram_endpoint(
         lambda: _Proto(sink), local_addr=(host, port), allow_broadcast=True)
