@@ -284,6 +284,10 @@ class Detection(BaseModel):
     # A link without any motion for this long follows slow static drift (doors, furniture,
     # temperature, router power) even when its static score is high. 0 disables.
     drift_after_s: float = 1200.0
+    # Router -> node links count as presence/occupancy evidence for the node's room, even
+    # when the router isn't placed as that room's access_point (never for positions).
+    # Skipped in rooms with shared walls or private zones: the router's path is unknown.
+    use_ap_links: bool = True
     knn_k: int = 5
     fall_detection: bool = False           # experimental: see README before enabling
     fall_confirm_s: float = 30.0           # still lying this long after a sudden drop = possible fall

@@ -177,6 +177,7 @@ class RoomRuntime:
         self.tracks: list[Track] = []
         self.img = np.zeros((self.tomo.ny, self.tomo.nx))
         self.keys: list[tuple[str, str]] = []
+        self.ap_keys: list[tuple[str, str]] = []   # router links used as evidence only
         self.excluded_keys: list[tuple[str, str]] = []
         self.count = 0
         self.motion_level = 0.0
@@ -216,6 +217,8 @@ class RoomRuntime:
         # Ignore links that pass mostly through an excluded area.
         self.excluded_keys = [k for k in candidates if self._link_excluded(pos[k[0]], pos[k[1]])]
         self.keys = [k for k in candidates if k not in self.excluded_keys]
+        self.ap_keys = self._ap_evidence_keys(scores, links)
+        evidence = self.keys + self.ap_keys
         segments = [((pos[a].x, pos[a].y), (pos[b].x, pos[b].y)) for a, b in self.keys]
         y = np.array([scores[k].total for k in self.keys])
         mask = self._exclusion_mask()
@@ -255,7 +258,7 @@ class RoomRuntime:
                 self.activity.add(t.x, t.y, t.posture, dt)
 
         # Apply presence hysteresis when people are detected or many links are strongly disturbed.
-        if any(scores[k].motion > 2.0 for k in self.keys) or any(t.speed > 0.2 for t in self.tracks):
+        if any(scores[k].motion > 2.0 for k in evidence) or any(t.speed > 0.2 for t in self.tracks):
             self._room_still_since = now
         if links is not None and not calibrating:
             self._update_breathing(now, links, pos)
@@ -264,7 +267,7 @@ class RoomRuntime:
         if not calibrating:
             self._update_beds(now)
 
-        room_scores = [scores[k].total for k in self.keys]
+        room_scores = [scores[k].total for k in evidence]
         strong = sum(1 for s in room_scores if s > 3.0)
         occupancy = self._update_occupancy(now, scores, calibrating)
         # Breathing is the strongest proof that a motionless person is still there.
@@ -290,8 +293,18 @@ class RoomRuntime:
         self.class_counts = {c: sum(1 for t in self.tracks if t.body_class == c) for c in ("adult", "child", "pet")}
         self.motion_level = float(np.mean([scores[k].motion for k in self.keys])) if self.keys else 0.0
         quiet = (not calibrating and not self.presence and not self.tracks and self.breathing_bpm is None
-                 and bool(self.keys) and all(scores[k].motion == 0.0 for k in self.keys))
+                 and bool(evidence) and all(scores[k].motion == 0.0 for k in evidence))
         self.quiet_since = (self.quiet_since if self.quiet_since is not None else now) if quiet else None
+
+    def _ap_evidence_keys(self, scores: dict, links: dict | None) -> list:
+        """Router -> node links of this room's nodes that aren't room links already."""
+        r = self.room
+        if (not self.cfg.detection.use_ap_links or links is None or r.access_point is not None
+                or r.shared_walls or r.exclude_zones):
+            return []
+        mine = {n.mac.lower() for n in r.nodes}
+        return [k for k in scores if k[1] in mine and k not in self.keys
+                and k in links and links[k].from_ap]
 
     def sparse(self) -> bool:
         """Rooms with at most two nodes: too few for tomography to separate people."""
@@ -302,8 +315,9 @@ class RoomRuntime:
         if not self.sparse():
             self.occupancy_features = None
             return None
-        self.occupancy_features = room_features([scores[k].total for k in self.keys],
-                                                [scores[k].motion for k in self.keys])
+        keys = self.keys + self.ap_keys
+        self.occupancy_features = room_features([scores[k].total for k in keys],
+                                                [scores[k].motion for k in keys])
         if calibrating:
             self.occupancy.reset()
             return None
@@ -601,6 +615,7 @@ class RoomRuntime:
         _t, fy, fx = self._floor_cells
         self.img = floor.img[fy, fx].reshape(self.tomo.ny, self.tomo.nx)
         self.keys = []
+        self.ap_keys = []
 
     def state(self, now: float, sim_truth: list[dict] | None) -> dict:
         r = self.room
@@ -1164,7 +1179,8 @@ class Engine:
             if last is not None and now - last < cfg.room_auto_interval_h * 3600:
                 continue
             self._room_auto_at[rt.room.id] = now
-            updated = [k for k in rt.keys if k in self.links and self.links[k].rebaseline_from_quiet()]
+            updated = [k for k in rt.keys + rt.ap_keys
+                       if k in self.links and self.links[k].rebaseline_from_quiet()]
             if not updated:
                 continue
             self._save_baselines()
@@ -1180,6 +1196,7 @@ class Engine:
         for rt in [*self.rooms.values(), *self.floor_runtimes.values()]:
             if rt.breathing_bpm is not None or any(b.in_bed for b in rt.beds.values()):
                 hold.update(rt.keys)
+                hold.update(rt.ap_keys)
         return hold
 
     def _update_auto_calibration(self, now: float) -> None:
