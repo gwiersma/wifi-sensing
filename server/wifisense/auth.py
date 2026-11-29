@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 import httpx
 from authlib.common.security import generate_token
@@ -29,6 +29,7 @@ from joserfc import jwt
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet, OctKey
 from joserfc.jwt import JWTClaimsRegistry
+from starlette._utils import get_route_path
 
 from .config import Auth
 
@@ -393,6 +394,15 @@ class AuthManager:
         return None if o.default_role == "none" else o.default_role
 
     # ---------------------------------------------------------- request view
+    def local_url(self, scope: dict, path: str) -> str:
+        """Apply the ASGI mount or the configured public path for a prefix-stripping proxy."""
+        prefix = (scope.get("root_path") or self.base.path).strip("/")
+        if not prefix:
+            return path
+        if {".", ".."}.intersection(unquote(urlsplit(path).path).split("/")):
+            path = "/"
+        return "/" + quote(prefix, safe="/%") + path
+
     def origin(self, scope: dict) -> str:
         """The origin the client used, honouring X-Forwarded-* only with trust_proxy."""
         scheme = scope.get("scheme", "http")
@@ -445,7 +455,8 @@ class AuthMiddleware:
             return await self.app(scope, receive, send)
         ws = scope["type"] == "websocket"
         method = "WEBSOCKET" if ws else scope["method"].upper()
-        access = required_role(method, scope["path"])
+        path = get_route_path(scope)
+        access = required_role(method, path)
         p, bad = self.auth.principal(scope)
         scope.setdefault("state", {})["principal"] = p
         if access in ("public", "node"):
@@ -469,10 +480,11 @@ class AuthMiddleware:
             if ws:
                 return await send({"type": "websocket.close", "code": 1008, "reason": detail})
             if status == 401 and not bad and method == "GET" and "text/html" in _header(scope, b"accept") \
-                    and not scope["path"].startswith("/api/"):
+                    and not path.startswith("/api/"):
                 query = scope.get("query_string", b"").decode("latin-1")
-                target = scope["path"] + (f"?{query}" if query else "")
-                response = RedirectResponse("/auth/login?" + urlencode({"next": safe_next(target)}), 303)
+                target = path + (f"?{query}" if query else "")
+                login_url = self.auth.local_url(scope, "/auth/login")
+                response = RedirectResponse(login_url + "?" + urlencode({"next": safe_next(target)}), 303)
             else:
                 response = _json(status, detail, {AUTH_HEADER: "login-required"} if status == 401 else None)
             return await response(scope, receive, send)
@@ -500,7 +512,7 @@ class AuthMiddleware:
 def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
     return HTMLResponse(
         f"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-        f"<title>{html.escape(title)}</title><link rel=stylesheet href='/static/style.css'></head>"
+        f"<title>{html.escape(title)}</title><link rel=stylesheet href='../static/style.css'></head>"
         f"<body><main class=installer><h1>{html.escape(title)}</h1>{body}</main></body></html>",
         status, headers={"Cache-Control": "no-store"})
 
@@ -516,7 +528,7 @@ def router(manager: AuthManager) -> APIRouter:
         response.delete_cookie(name, path="/", httponly=True, secure=manager.secure(request.scope), samesite="lax")
 
     def failed(request: Request, message: str, status: int = 400) -> HTMLResponse:
-        response = _page("Sign-in failed", f"<p>{html.escape(message)}</p><p><a href='/auth/login'>Try again</a></p>",
+        response = _page("Sign-in failed", f"<p>{html.escape(message)}</p><p><a href='login'>Try again</a></p>",
                          status)
         clear_cookie(response, request, FLOW_COOKIE)
         return response
@@ -563,7 +575,8 @@ def router(manager: AuthManager) -> APIRouter:
             return failed(request, "Your account is not allowed to use WiFi Sensing.", 403)
         value, _ = manager.make_session(name, str(claims.get("email") or "")[:256], role, tokens["id_token"])
         log.info("User %r signed in as %s", name, role)
-        response = RedirectResponse(safe_next(flow.get("next")), 303, headers={"Cache-Control": "no-store"})
+        target = manager.local_url(request.scope, safe_next(flow.get("next")))
+        response = RedirectResponse(target, 303, headers={"Cache-Control": "no-store"})
         set_cookie(response, request, SESSION_COOKIE, value, manager.cfg.session_max_age_s)
         clear_cookie(response, request, FLOW_COOKIE)
         return response
@@ -583,14 +596,15 @@ def router(manager: AuthManager) -> APIRouter:
             raise HTTPException(400, "Not signed in with a browser session")
         id_token = manager.revoke(p)
         url = await manager.oidc.logout_url(f"{manager.cfg.public_base_url}/auth/logged-out", id_token)
-        response = JSONResponse({"logout_url": url or "/auth/logged-out"}, headers={"Cache-Control": "no-store"})
+        target = url or manager.local_url(request.scope, "/auth/logged-out")
+        response = JSONResponse({"logout_url": target}, headers={"Cache-Control": "no-store"})
         clear_cookie(response, request, SESSION_COOKIE)
         log.info("User %r signed out", p.name)
         return response
 
     @api.get("/logged-out")
     async def logged_out():
-        return _page("Signed out", "<p>You are signed out of WiFi Sensing.</p><p><a href='/'>Sign in again</a></p>")
+        return _page("Signed out", "<p>You are signed out of WiFi Sensing.</p><p><a href='../'>Sign in again</a></p>")
 
     return api
 
