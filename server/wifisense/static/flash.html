@@ -55,6 +55,11 @@
             <input id="bssid" type="text" maxlength="17" data-i18n-placeholder="flash.bssidExample" autocomplete="off">
           </label>
           <p id="bssid-hint" data-i18n="flash.bssidHint"></p>
+          <label>
+            <span data-i18n="flash.pingRate"></span>
+            <input id="ping-rate" type="number" min="0" max="50" step="1" inputmode="numeric" autocomplete="off">
+          </label>
+          <p data-i18n="flash.pingHint"></p>
           <div id="ap-list" hidden>
             <p data-i18n="flash.apSeen"></p>
             <ul id="ap-buttons"></ul>

@@ -10,7 +10,7 @@
 #define PROFILE_SCALE 4096.0f
 #define VARIANCE_SCALE (1U << 18)
 
-_Static_assert(sizeof(ws_feature_hdr_t) == 30, "Unexpected WSF1 header layout");
+_Static_assert(sizeof(ws_feature_hdr_t) == 31, "Unexpected WSF1 header layout");
 
 static uint16_t quantize(float value)
 {
@@ -24,7 +24,7 @@ static void put_u16(uint8_t **p, uint16_t value)
 }
 
 void ws_features_add(ws_feature_window_t *w, const int8_t *iq, size_t len,
-                     bool first_word_invalid, int8_t rssi, uint8_t flags,
+                     bool first_word_invalid, int8_t rssi, uint8_t flags, uint8_t channel,
                      uint32_t now, uint16_t duration_ms)
 {
     size_t width = len / 2;
@@ -104,6 +104,7 @@ void ws_features_add(ws_feature_window_t *w, const int8_t *iq, size_t len,
     w->rssi_sum += rssi;
     w->rssi_square_sum += rssi * rssi;
     w->flags |= flags;
+    w->channel = channel;
 }
 
 size_t ws_features_finish(ws_feature_window_t *w, uint16_t duration_ms,
@@ -114,7 +115,7 @@ size_t ws_features_finish(ws_feature_window_t *w, uint16_t duration_ms,
     float rssi_var = w->rssi_square_sum * inv_count - rssi_mean * rssi_mean;
     uint8_t k = w->rows ? (w->valid < WS_FEATURE_TOP_K ? w->valid : WS_FEATURE_TOP_K) : 0;
     ws_feature_hdr_t header = {
-        .magic = {'W', 'S', 'F', '1'}, .version = 2, .flags = w->flags,
+        .magic = {'W', 'S', 'F', '1'}, .version = 3, .flags = w->flags, .channel = w->channel,
         .duration_ms = duration_ms, .count = w->count,
         .rssi_mean = (int16_t)roundf(rssi_mean * 256.0f),
         .rssi_std = quantize(sqrtf(fmaxf(rssi_var, 0.0f)) * 256.0f),
