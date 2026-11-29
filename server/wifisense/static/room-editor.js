@@ -14,6 +14,8 @@ const roomEd = {
   follow: null,
   activity: new Map(),
   resetting: null,
+  zoneConfig: new Map(),   // room ID → configured zones with allow_lying/bed (not in the live state)
+  bedSupported: false,     // the server knows bed zones (sleep monitoring, #12)
 };
 
 const floorEd = { creating: false, changes: new Map() };
@@ -432,12 +434,42 @@ function initFloorEditor() {
 
 const snap = (n) => Math.round(n * 10) / 10;
 const roomUrl = (id) => `/api/rooms/${encodeURIComponent(id)}`;
-const zoneData = ({ name, x, y, width, depth }) => ({ name, x, y, width, depth });
+// Keep the zone flags when saving; omit them when unknown (private zones have none).
+const zoneData = ({ name, x, y, width, depth, allow_lying, bed }) => ({
+  name, x, y, width, depth,
+  ...(typeof allow_lying === "boolean" && { allow_lying }),
+  ...(typeof bed === "boolean" && { bed }),
+});
 const sameZone = (a, b) => a.name === b.name && ["x", "y", "width", "depth"].every((k) => a[k] === b[k]);
 const WALLS = ["top", "bottom", "left", "right"];
 const PRIVACY_FIELDS = ["exclude_zones", "shared_walls", "shared_wall_margin"];
 const DEFAULT_SHARED_WALL_MARGIN = 0.75;
-const roomZones = (room, field) => room[field] ?? [];
+const roomZones = (room, field) => field === "zones" ? zonesWithFlags(room) : room[field] ?? [];
+
+// The live state has no zone flags yet; take them from the room configuration.
+function zonesWithFlags(room) {
+  const config = roomEd.zoneConfig.get(room.id) ?? [];
+  return (room.zones ?? []).map((z, i) => {
+    if (typeof z.allow_lying === "boolean" && (typeof z.bed === "boolean" || !roomEd.bedSupported)) return z;
+    const c = config[i] && sameZone(config[i], z) ? config[i] : config.find((item) => sameZone(item, z));
+    const bed = z.bed ?? c?.bed ?? false;
+    return { ...z, allow_lying: (z.allow_lying ?? c?.allow_lying ?? false) || bed, bed };
+  });
+}
+
+function storeZoneConfig(room) {
+  if (!room?.id || !Array.isArray(room.zones)) return;
+  roomEd.zoneConfig.set(room.id, room.zones);
+  if (room.zones.some((z) => Object.hasOwn(z, "bed"))) roomEd.bedSupported = true;
+}
+
+async function loadZoneConfig() {
+  try {
+    const { rooms } = await api("GET", "/api/rooms");
+    for (const room of rooms) storeZoneConfig(room);
+    render();
+  } catch { /* Flags stay unknown; saving keeps what the server has only when known. */ }
+}
 
 function configuredNodes(room) {
   const nodes = new Map(room.nodes.map((node) => [node.mac, node]));
@@ -546,6 +578,7 @@ async function saveRoom(method, id, body, onSaved, endpoint) {
   try {
     const url = id ? roomUrl(id) : "/api/rooms";
     const saved = await api(method, endpoint ? `${url}/${endpoint}` : url, body);
+    storeZoneConfig(saved);
     const key = saved.id ?? id;
     const previous = roomEd.changes.get(key);
     const shapeKeys = ["areas", "width", "depth", "plan_x", "plan_y", "zones", ...PRIVACY_FIELDS];
@@ -649,6 +682,13 @@ function renderRoomEditor() {
     ${zone ? `<form id="zone-details" class="room-form">
       <fieldset>
         <label><span data-i18n="zoneName"></span> <input type="text" name="name" value="${esc(zone.name)}" required></label>
+        <label class="check"><input type="checkbox" name="allow_lying" ${zone.allow_lying ? "checked" : ""} ${zone.bed ? "disabled" : ""}>
+          <svg class="zone-flag-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-living"/></svg>
+          <span data-i18n="allowLying"></span></label>
+        <label class="check"><input type="checkbox" name="bed" ${zone.bed ? "checked" : ""} ${roomEd.bedSupported ? "" : "disabled"}>
+          <svg class="zone-flag-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-bed"/></svg>
+          <span data-i18n="bedZone"></span></label>
+        <p class="hint" data-i18n="${roomEd.bedSupported ? "zoneFlagsHint" : "bedUnsupported"}"></p>
         <div class="row">
           <button type="submit" data-i18n="save"></button>
           <button type="button" class="link" id="delete-zone" data-i18n="deleteZone"></button>
@@ -1240,10 +1280,12 @@ async function savePrivacySetting(room, update) {
 
 function initRoomEditor() {
   initFloorEditor();
+  void loadZoneConfig();
   initBoxEditor();
   $("#edit-rooms").addEventListener("click", () => {
     if (roomEd.busy || ui.editing || ui.layoutBusy) return;
     roomEd.active = !roomEd.active;
+    if (roomEd.active) void loadZoneConfig();
     stopRoomDrawing();
     roomEd.box = null;
     roomEd.drawing = false;
@@ -1299,6 +1341,15 @@ function initRoomEditor() {
       input.required = !e.target.value;
       input.disabled = !!e.target.value;
       if (!input.disabled) input.focus();
+    } else if (input.form?.id === "zone-details" && (input.name === "allow_lying" || input.name === "bed")) {
+      const zone = selectedZone(room, "zones");
+      if (!zone) return;
+      const form = input.form.elements;
+      // A bed is always a place where lying down is normal.
+      const bed = form.bed.checked;
+      const flags = { allow_lying: bed || form.allow_lying.checked, ...(roomEd.bedSupported && { bed }) };
+      const zones = roomZones(room, "zones").map((z, i) => i === roomEd.zone.index ? { ...zoneData(z), ...flags } : zoneData(z));
+      void saveRoom("PUT", room.id, { zones });
     } else if (e.target.id === "room-icon") {
       // Stored in this browser only; the server has no icon field.
       setRoomIcon(room, e.target.value);
@@ -1374,7 +1425,7 @@ function initRoomEditor() {
         if (update.floor) roomEd.follow = { name: saved.floor, id: saved.id };
       });
     } else if (selectedZone(room, "zones")) {
-      const zones = room.zones.map((z, i) => ({
+      const zones = roomZones(room, "zones").map((z, i) => ({
         ...zoneData(z), name: i === roomEd.zone.index ? value : z.name,
       }));
       void saveRoom("PUT", room.id, { zones });
@@ -1388,7 +1439,7 @@ function initRoomEditor() {
     } else if (e.target.id === "delete-room" && confirm(t("confirmDeleteRoom", { name: room.name }))) {
       void saveRoom("DELETE", room.id, null, () => selectEditRoom(null));
     } else if (e.target.id === "delete-zone" && selectedZone(room, "zones")) {
-      const zones = room.zones.filter((_, i) => i !== roomEd.zone.index).map(zoneData);
+      const zones = roomZones(room, "zones").filter((_, i) => i !== roomEd.zone.index).map(zoneData);
       void saveRoom("PUT", room.id, { zones }, () => selectEditRoom(room.id));
     } else if (e.target.id === "delete-private-zone" && selectedZone(room, "exclude_zones")) {
       const zones = roomZones(room, "exclude_zones").filter((_, i) => i !== roomEd.zone.index).map(zoneData);
@@ -1413,7 +1464,7 @@ function initRoomEditor() {
     if (!button || !room) return;
     const suggestion = roomSuggestions(room).find(({ key }) => key === button.dataset.suggestion)?.zone;
     if (!suggestion || hasSuggestion(room, suggestion) || !canPlaceActivityZone(room, suggestion)) return;
-    const zones = [...room.zones.map(zoneData), zoneData(suggestion)];
+    const zones = [...roomZones(room, "zones").map(zoneData), zoneData(suggestion)];
     void saveRoom("PUT", room.id, { zones }, () => {
       roomEd.drawing = false;
       if (roomEd.active) selectEditRoom(room.id, zones.length - 1);
