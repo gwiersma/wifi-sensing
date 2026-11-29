@@ -1,0 +1,41 @@
+name: WiFi Sensing
+version: "0.1.0"
+slug: wifisense
+description: Presence and posture estimates from ESP32 Wi-Fi CSI nodes
+url: https://github.com/gwiersma/wifi-sensing
+arch:
+  - amd64
+  - aarch64
+init: false
+host_network: true
+ports:
+  5566/udp: 5566
+ports_description:
+  5566/udp: CSI packets from ESP32 nodes
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:wifi
+map: [share, addon_config]
+services: ["mqtt:need"]
+options:
+  language: en
+  performance: normal
+  mqtt:
+    use_ha_service: true
+    host: ""
+    port: 1883
+    username: ""
+    password: ""
+  fall_detection: false
+  simulator: false
+schema:
+  language: list(en|nl)
+  performance: list(normal|low)
+  mqtt:
+    use_ha_service: bool
+    host: str
+    port: int(1,65535)
+    username: str
+    password: password
+  fall_detection: bool
+  simulator: bool
