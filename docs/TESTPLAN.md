@@ -146,6 +146,22 @@ the floor. Go down quickly but in control: knees first, then lie down, within
 - [ ] 4c: correct for ≥ 60 % of the time.
 - [ ] Results for 4b/4d are recorded. These are known weak spots; the numbers help improve the algorithm.
 
+### Phase 4b: adult / child / pet (1 h)
+
+Needs nodes at low and high heights. A node at ~1.2 m helps children.
+
+| # | Scenario | Expected |
+|---|---|---|
+| 4b-1 | Adult walks through the room, then sits | label *adult* while walking, kept while sitting |
+| 4b-2 | Child (~1.0–1.4 m) walks through | *child* within ~10 s of walking |
+| 4b-3 | Only the cat/dog in the room for 10 min (people out) | pet shown as *pet* or not at all; room stays *empty* most of the time |
+| 4b-4 | Adult and pet together | count 1, pets 0–1 |
+
+**Pass:**
+- [ ] 4b-1 and 4b-2 are correct once decided.
+- [ ] 4b-3: room shows *occupied* for < 20 % of the time (simulation: ~15 %).
+- [ ] Record the numbers: real pets are the least validated part.
+
 ## Phase 5: multiple rooms and floors (half a day)
 
 **Goal:** rooms and floors stay independent.
@@ -159,6 +175,24 @@ the floor. Go down quickly but in control: knees first, then lie down, within
 - [ ] Only the room you're in shows `occupied`. No "ghost" in the adjacent room for longer than 5 s.
 - [ ] The floor counts match.
 - [ ] Links between nodes in different rooms appear in the Links list without a room, and are not used.
+
+### Phase 5b: floor mode (fewer nodes, 1 h)
+
+1. Remove the per-room nodes on one floor. Place 4–6 floor nodes in floor coordinates: corners plus 1–2 on interior walls, alternating low and high.
+2. Calibrate, then repeat phase 5's walk.
+
+**Pass:**
+- [ ] The right room shows *occupied* ≥ 70 % of the time (simulation with 4 corner nodes: 75 %).
+- [ ] No room shows a person who is in the next room for longer than 10 s.
+
+### Phase 5c: low-power host (30 min)
+
+1. Run the container on the smallest host you have (Pi Zero 2 W / Pi 3), with `performance: low` and the default feature firmware.
+2. Run `python -m wifisense.bench --performance low` there, and watch `top` during a normal hour.
+
+**Pass:**
+- [ ] CPU stays below ~25 % of one core, and memory below ~150 MB.
+- [ ] The web UI stays smooth on a phone.
 
 ## Phase 6: Home Assistant (30 min)
 
@@ -207,6 +241,9 @@ Wi-Fi: <router/mesh model>, channel <n>, BSSID lock: yes/no, TX power: <dBm>
 | 3 Position/posture | pass/fail | median error: … m, posture: …% (before/after training) |
 | 3b Breathing | pass/fail | error vs. manual count at 1/2/3 m: … |
 | 3c Falls | pass/fail | detected …/5, false alarms … |
+| 4b Adult/child/pet | pass/fail | correct …/…, pet-only occupied …% |
+| 5b Floor mode | pass/fail | nodes …, right room …% |
+| 5c Low-power host | pass/fail | host …, CPU …%, RSS … MB |
 | 4 Multi-person | pass/fail | 4a …%, 4b …, 4c …%, 4d … |
 | 5 Multi-room/floor | pass/fail | ghost detections: … |
 | 6 Home Assistant | pass/fail | |
