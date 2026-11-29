@@ -205,6 +205,11 @@ class Floor(BaseModel):
     id: str = ""
     level: int = 0            # 0 = ground floor, 1 = first floor, -1 = basement
     plan: FloorPlan | None = None
+    # Floor mode: nodes placed in floor coordinates (same frame as rooms' plan_x/plan_y).
+    # With >= 2 floor nodes the whole floor is sensed as one area and people are
+    # assigned to the room whose shape contains them. Rooms with >= 2 own nodes
+    # keep their own per-room sensing.
+    nodes: list["Node"] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _id(self):
@@ -246,6 +251,7 @@ class SimulatorSource(BaseModel):
     persons: int = 3          # adults, spread across the rooms
     children: int = 0         # extra simulated children (~1.2 m)
     pets: int = 0             # extra simulated cats/dogs
+    floor_mode: bool = False  # demo: 4 nodes per floor instead of per room
     rate_hz: float = 20.0
     features: bool = False
     feature_window_ms: int = Field(default=500, ge=250, le=500)
@@ -481,7 +487,33 @@ class Config(BaseModel):
         for r in self.rooms:
             for mac, n in self.room_positions(r).items():
                 out.setdefault(mac, []).append((r, n))
+        for f in self.floors:
+            virtual = self.floor_virtual_room(f)
+            if virtual is not None:
+                for n in virtual.nodes:
+                    out.setdefault(n.mac, []).append((virtual, n))
         return out
+
+    def floor_virtual_room(self, floor: "Floor") -> "Room | None":
+        """The whole floor as one sensing area (floor mode), or None.
+
+        Its shape is the union of the floor's rooms, and its exclusions and zones are
+        the rooms' ones, all translated to floor coordinates. Zone names are
+        prefixed with '<room id>::' so results can be mapped back to the rooms."""
+        rooms = [r for r in self.rooms if r.floor == floor.name]
+        if len(floor.nodes) < 2 or not rooms:
+            return None
+        width = max(r.plan_x + r.width for r in rooms)
+        depth = max(r.plan_y + r.depth for r in rooms)
+        areas = [Area(x=r.plan_x + a.x, y=r.plan_y + a.y, width=a.width, depth=a.depth)
+                 for r in rooms for a in r.area_rects()]
+        excluded = [Zone(name=f"{r.id}::{z.name}", x=r.plan_x + z.x, y=r.plan_y + z.y,
+                         width=z.width, depth=z.depth) for r in rooms for z in r.exclusion_rects()]
+        zones = [Zone(name=f"{r.id}::{z.name}", x=r.plan_x + z.x, y=r.plan_y + z.y, width=z.width,
+                      depth=z.depth, allow_lying=z.allow_lying, bed=z.bed) for r in rooms for z in r.zones]
+        return Room(name=f"{floor.name} (floor)", id=f"_floor_{floor.id}", floor=floor.name,
+                    width=max(width, 1.0), depth=max(depth, 1.0), cell_size=rooms[0].cell_size,
+                    nodes=list(floor.nodes), areas=areas, exclude_zones=excluded, zones=zones)
 
 
 def _apply_env(cfg: dict) -> dict:
