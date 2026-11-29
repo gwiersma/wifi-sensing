@@ -296,6 +296,11 @@ class Detection(BaseModel):
 class Calibration(BaseModel):
     auto_after_s: float = Field(default=600, ge=0)
     auto_interval_h: float = Field(default=24, gt=0)
+    # Per room, without Home Assistant "away": a room that has been completely quiet
+    # (no presence, tracks, breathing or motion on any link) this long gets a fresh
+    # baseline from its most recent quiet measurements. 0 disables.
+    room_auto_after_s: float = Field(default=1800, ge=0)
+    room_auto_interval_h: float = Field(default=6, gt=0)
 
 
 class Mqtt(BaseModel):

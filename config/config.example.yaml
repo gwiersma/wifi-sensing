@@ -17,6 +17,8 @@ ota:
 calibration:
   auto_after_s: 600      # Continuous vacancy while an MQTT away signal is active.
   auto_interval_h: 24    # Minimum time between automatic attempts, including aborted attempts.
+  room_auto_after_s: 1800  # Per room, no away signal needed: recalibrate after this long completely quiet (0 = off).
+  room_auto_interval_h: 6  # Minimum time between those per-room recalibrations.
 
 floors:
   - name: Ground floor

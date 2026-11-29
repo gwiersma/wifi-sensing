@@ -25,6 +25,9 @@ EPS = 1e-6
 NOISE_Z = 2.0
 
 
+QUIET_KEEP = 120      # ticks (~30 s at 4 Hz) of quiet features kept per link
+QUIET_MIN = 20
+
 @dataclass
 class LinkFeatures:
     motion: float        # Normalized variance over time
@@ -93,6 +96,8 @@ class Link:
     summaries: deque[FeatureSample] = field(default_factory=deque)
     _summary_cache: tuple[float, LinkFeatures | None] | None = field(default=None, init=False)
     _still_since: float | None = field(default=None, init=False)
+    # Most recent motion-free features, for automatic per-room recalibration.
+    _quiet: deque = field(default_factory=lambda: deque(maxlen=QUIET_KEEP), init=False)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -251,6 +256,22 @@ class Link:
     def collect_calibration(self, f: LinkFeatures) -> None:
         if self._calib is not None:
             self._calib.append(f)
+
+    def note_quiet(self, f: LinkFeatures, sc: LinkScore) -> None:
+        """Keep the latest motion-free features; any motion starts over."""
+        if sc.motion > 0.0:
+            self._quiet.clear()
+        else:
+            self._quiet.append(f)
+
+    def rebaseline_from_quiet(self) -> bool:
+        """Replace the baseline with the recent quiet features (see Calibration.room_auto_*)."""
+        feats = list(self._quiet)
+        if len(feats) < QUIET_MIN:
+            return False
+        self.baseline = _baseline_from(feats, calibrated=True)
+        self._still_since = None
+        return True
 
     def finish_calibration(self) -> bool:
         feats, self._calib = self._calib, None
