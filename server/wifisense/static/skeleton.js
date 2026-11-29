@@ -146,6 +146,8 @@ class PlanSkeletons {
           track.blend = 0;
         }
         if ((person.body_class ?? null) !== track.body) this.setBody(track, person.body_class ?? null);
+        track.dim = person.counted === false && person.body_class !== "pet";
+        track.group.classList.toggle("unconfirmed", track.dim);
         if ((person.fall_state ?? null) !== track.fallState) {
           track.fallState = person.fall_state ?? null;
           track.group.classList.toggle("fall-candidate", track.fallState === "candidate");

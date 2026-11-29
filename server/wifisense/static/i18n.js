@@ -123,6 +123,9 @@ const I18n = (() => {
     "simulationPosture": { en: "Sim: {posture}", nl: "Sim: {posture}" },
     "empty": { en: "Empty", nl: "Leeg" },
     "occupied": { en: "Occupied", nl: "Bezet" },
+    "checking": { en: "Checking…", nl: "Controleren…" },
+    "unconfirmed": { en: "not confirmed yet", nl: "nog niet bevestigd" },
+    "positionUnknown": { en: "position unknown", nl: "positie onbekend" },
     "noRoomSelected": { en: "No room selected", nl: "Geen ruimte geselecteerd" },
     "personLabel": { en: "Person {id}", nl: "Persoon {id}" },
     "petLabel": { en: "Pet {id}", nl: "Huisdier {id}" },
@@ -174,6 +177,7 @@ const I18n = (() => {
     "requestFailed": { en: "Request failed. {detail}", nl: "Verzoek mislukt. {detail}" },
     "warning.outside": { en: "Node {name} is outside the room ({x}, {y}). Move it into the room.", nl: "Node {name} staat buiten de ruimte ({x}, {y}). Verplaats de node naar de ruimte." },
     "warning.excluded": { en: "Node {name} is near a shared wall or in a private zone. Move it to an interior wall.", nl: "Node {name} staat bij een gedeelde muur of in een privézone. Verplaats de node naar een binnenmuur." },
+    "warning.twoNodes": { en: "Two nodes: presence and an empty / one / several people estimate only; positions and an exact count need 3 or more nodes.", nl: "Twee nodes: alleen aanwezigheid en een schatting leeg / één / meerdere personen; posities en een exact aantal vragen 3 of meer nodes." },
     "warning.fewNodes": { en: "With fewer than 3 nodes, position and people counts are unreliable.", nl: "Met minder dan 3 nodes zijn positie en personentelling onbetrouwbaar." },
     "emptyFloor": { en: "This floor is empty. Open Layout to draw a room.", nl: "Deze verdieping is leeg. Open Indeling om een ruimte te tekenen." },
     "floorName": { en: "Floor name", nl: "Naam verdieping" },
@@ -405,6 +409,7 @@ const I18n = (() => {
     const excluded = /^Node (.+) staat op\/naast een gedeelde muur of in een privézone; verplaats hem naar een binnenmuur\.$/.exec(warning);
     if (excluded) return t("warning.excluded", { name: excluded[1] });
     if (warning === "Minder dan 3 nodes: positie en aantal personen zijn dan onbetrouwbaar.") return t("warning.fewNodes");
+    if (warning === "Twee nodes: alleen aanwezigheid en een schatting leeg / één / meerdere personen; posities en een exact aantal vragen 3 of meer nodes.") return t("warning.twoNodes");
     return warning;
   }
 
