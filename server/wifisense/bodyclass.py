@@ -90,3 +90,39 @@ class BodyVotes:
             if 1 - share_adult >= MIN_SHARE:
                 return "child", round(1 - share_adult, 2)
         return "unknown", 0.0
+
+
+class BodyMemory:
+    """Remembers decided classes per location in a room.
+
+    A person sitting or lying still can drop out of tracking and come back as
+    a new, undecided track; adult/child can only be re-decided while moving.
+    A new undecided track at a spot where a classified person was recently
+    seen is very likely the same person, so it inherits that class.
+    """
+
+    def __init__(self, radius: float = 1.2, max_age_s: float = 600.0):
+        self.radius, self.max_age_s = radius, max_age_s
+        self.entries: list[dict] = []     # {x, y, cls, conf, t}
+
+    def remember(self, x: float, y: float, cls: str, conf: float, now: float) -> None:
+        self.entries = [e for e in self.entries
+                        if (e["x"] - x) ** 2 + (e["y"] - y) ** 2 > self.radius ** 2]
+        self.entries.append({"x": x, "y": y, "cls": cls, "conf": conf, "t": now})
+
+    def recall(self, x: float, y: float, now: float) -> dict | None:
+        self.entries = [e for e in self.entries if now - e["t"] <= self.max_age_s]
+        near = [e for e in self.entries if (e["x"] - x) ** 2 + (e["y"] - y) ** 2 <= self.radius ** 2]
+        return max(near, key=lambda e: e["t"]) if near else None
+
+    def clear(self) -> None:
+        self.entries = []
+
+    @staticmethod
+    def seed(votes: BodyVotes, cls: str) -> None:
+        """Give an undecided track enough votes to carry the remembered class."""
+        if cls == "pet":
+            votes.pet += MIN_PET_TICKS
+        elif cls in ("adult", "child"):
+            setattr(votes, cls, getattr(votes, cls) + MIN_HUMAN_VOTES)
+            votes.human += MIN_HUMAN_VOTES

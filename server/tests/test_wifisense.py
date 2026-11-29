@@ -673,3 +673,18 @@ def test_body_class_in_home_assistant(house):
     ha.publish(eng.state)
     payload = json.loads(published["wifisense/room/woonkamer/state"])
     assert {"adults", "children", "pets"} <= set(payload)
+
+
+def test_body_memory_keeps_class_for_returning_track():
+    from wifisense.bodyclass import BodyMemory, BodyVotes
+    mem = BodyMemory()
+    mem.remember(2.0, 2.0, "adult", 0.9, now=100.0)
+    assert mem.recall(2.5, 2.3, now=200.0)["cls"] == "adult"
+    assert mem.recall(4.5, 2.0, now=200.0) is None            # elsewhere in the room
+    assert mem.recall(2.0, 2.0, now=100.0 + 601) is None      # too old
+    v = BodyVotes()
+    BodyMemory.seed(v, "child")
+    assert v.decide()[0] == "child"
+    mem.remember(1.0, 1.0, "pet", 0.95, now=10.0)
+    mem.clear()
+    assert mem.recall(1.0, 1.0, now=11.0) is None
