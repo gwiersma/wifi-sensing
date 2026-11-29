@@ -371,7 +371,7 @@ function renderPlan(st) {
   let minY = Infinity, maxX = -Infinity, maxY = -Infinity, floors = "", out = "", foreground = "";
 
   for (const b of blocks) {
-    if (b.floor) out += `<text class="floor-title" x="${(minX - PAD) * S + 10}" y="${b.titleY * S}">${esc(b.floor.name)}</text>`;
+    if (b.floor) out += `<g class="floor-title" transform="translate(${(minX - PAD) * S + 10} ${b.titleY * S})"><text class="label-scale">${esc(b.floor.name)}</text></g>`;
     for (const base of b.rooms) {
       const clip = `room-shape-${origins.size}`;
       const r = previewRoom(base);

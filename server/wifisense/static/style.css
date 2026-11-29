@@ -162,7 +162,7 @@ button, select, input { font: inherit; color: inherit; }
 .room.on .room-name { stroke: var(--panel); }
 .count-badge circle { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
 .count-badge text { fill: #fff; font-size: 11px; font-weight: 700; text-anchor: middle; }
-.floor-title { font-size: 20px; font-weight: 650; fill: var(--ink); }
+.floor-title { font-size: 15px; font-weight: 650; fill: var(--ink); pointer-events: none; }
 .zone-rect { fill: none; stroke: var(--zone); stroke-width: 2; stroke-dasharray: 8 6; }
 .zone-rect.on { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: var(--accent); }
 .zone-name { font-size: 11px; fill: var(--muted); pointer-events: none; }
