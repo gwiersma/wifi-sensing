@@ -15,7 +15,7 @@ import numpy as np
 
 from .config import Area, Config, Floor, FloorPlan, Node, Room
 from .activity import ActivityMap
-from .bodyclass import BodyVotes
+from .bodyclass import BodyMemory, BodyVotes
 from .breathing import estimate
 from .sleep import BedState, update as sleep_update
 
@@ -186,6 +186,7 @@ class RoomRuntime:
         self.fall_info: dict | None = None
         self.fall_candidates: list[dict] = []
         self.class_counts = {"adult": 0, "child": 0, "pet": 0}
+        self.body_memory = BodyMemory()
         self._fall_reset_at = float("-inf")
         self._last_tick = 0.0
         self.beds: dict[str, BedState] = {}
@@ -229,6 +230,13 @@ class RoomRuntime:
             t.method, t.features, t.pf = method, features_dict(pf), pf
             t.body.add(pf, label, t.speed)
             t.body_class, t.body_conf = t.body.decide()
+            if t.body_class == "unknown":
+                mem = self.body_memory.recall(t.x, t.y, now)
+                if mem is not None:
+                    BodyMemory.seed(t.body, mem["cls"])
+                    t.body_class, t.body_conf = t.body.decide()
+            elif t.body_conf >= 0.7:
+                self.body_memory.remember(t.x, t.y, t.body_class, t.body_conf, now)
 
         # Cap activity map updates at 2 s per tick to avoid counting stalls.
         dt = 0.0 if self._last_t is None else min(now - self._last_t, 2.0)
@@ -260,6 +268,8 @@ class RoomRuntime:
         if evidence and not calibrating:
             self.last_evidence = now
         self.presence = self.last_evidence > 0 and (now - self.last_evidence) < det.person_hold_s
+        if not self.presence and not self.tracks:
+            self.body_memory.clear()      # everyone left: new arrivals may be someone else
         self.count = len(humans) if humans else (1 if self.presence else 0)
         self.class_counts = {c: sum(1 for t in self.tracks if t.body_class == c) for c in ("adult", "child", "pet")}
         self.motion_level = float(np.mean([scores[k].motion for k in self.keys])) if self.keys else 0.0
