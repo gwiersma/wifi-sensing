@@ -336,6 +336,7 @@ MATRIX = {
     ("POST", "/api/training/record"): "admin",
     ("POST", "/api/training/clear"): "admin",
     ("PUT", "/api/rooms/{room_id}/layout"): "admin",
+    ("PUT", "/api/floors/{floor_id}/layout"): "admin",
     ("POST", "/api/rooms"): "admin",
     ("PUT", "/api/rooms/{room_id}"): "admin",
     ("DELETE", "/api/rooms/{room_id}"): "admin",

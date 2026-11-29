@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -187,6 +187,7 @@ class RoomRuntime:
         self.fall_candidates: list[dict] = []
         self.class_counts = {"adult": 0, "child": 0, "pet": 0}
         self.body_memory = BodyMemory()
+        self._floor_cells = None
         self._fall_reset_at = float("-inf")
         self._last_tick = 0.0
         self.beds: dict[str, BedState] = {}
@@ -513,6 +514,57 @@ class RoomRuntime:
                                has_height=acc["lo"][1] > 0.3 and acc["hi"][1] > 0.3,
                                mid=mean(acc["mid"]), has_mid=acc["mid"][1] > 0.3)
 
+    # ----------------------------------------------------------- floor mode
+    def uses_floor(self) -> bool:
+        """Rooms without their own nodes are sensed by their floor (floor mode)."""
+        return len(self.room.nodes) < 2
+
+    def apply_floor(self, floor: "RoomRuntime", now: float) -> None:
+        """Take this room's share of a floor-wide sensing result."""
+        r = self.room
+        ox, oy = r.plan_x, r.plan_y
+
+        def inside(x: float, y: float) -> bool:
+            return r.contains(x - ox, y - oy, tol=0.05)
+
+        self.tracks = [replace(t, x=t.x - ox, y=t.y - oy) for t in floor.tracks if inside(t.x, t.y)]
+        humans = [t for t in self.tracks if t.body.counts_as_person(t.body_class)]
+        if humans:
+            self.last_evidence = now
+        det = self.cfg.detection
+        self.presence = self.last_evidence > 0 and (now - self.last_evidence) < det.person_hold_s
+        if not self.presence and not self.tracks:
+            self.body_memory.clear()
+        self.count = len(humans) if humans else (1 if self.presence else 0)
+        self.class_counts = {c: sum(1 for t in self.tracks if t.body_class == c) for c in ("adult", "child", "pet")}
+        self.motion_level = max((t.motion for t in self.tracks), default=0.0)
+        rates = [t.breathing_bpm for t in self.tracks if t.breathing_bpm is not None]
+        self.breathing_bpm = rates[0] if rates else None
+        self.breathing_conf = max((t.breathing_conf for t in self.tracks), default=0.0)
+        # falls and beds: the floor runtime tracks them in floor coordinates
+        mine = [c for c in floor.fall_candidates if inside(c["x"], c["y"])]
+        self.fall_candidates = [{**c, "x": c["x"] - ox, "y": c["y"] - oy} for c in mine]
+        confirmed = [c for c in self.fall_candidates if c["confirmed"]]
+        if confirmed and not self.fall_active:
+            self.fall_events += 1
+            c = confirmed[0]
+            self.fall_info = {"person": c["person"], "x": round(c["x"], 2), "y": round(c["y"], 2),
+                              "event_id": self.fall_events}
+        self.fall_active = bool(confirmed)
+        prefix = f"{r.id}::"
+        for name, bed in floor.beds.items():
+            if name.startswith(prefix):
+                self.beds[name[len(prefix):]] = bed
+        # heat map: sample the floor image at this room's grid cells
+        if self._floor_cells is None or self._floor_cells[0] is not floor.tomo:
+            c = self.tomo.centers
+            fx = np.clip(((c[:, 0] + ox) / floor.room.width * floor.tomo.nx).astype(int), 0, floor.tomo.nx - 1)
+            fy = np.clip(((c[:, 1] + oy) / floor.room.depth * floor.tomo.ny).astype(int), 0, floor.tomo.ny - 1)
+            self._floor_cells = (floor.tomo, fy, fx)
+        _t, fy, fx = self._floor_cells
+        self.img = floor.img[fy, fx].reshape(self.tomo.ny, self.tomo.nx)
+        self.keys = []
+
     def state(self, now: float, sim_truth: list[dict] | None) -> dict:
         r = self.room
         persons = [{
@@ -588,6 +640,8 @@ class Engine:
         self._load_baselines()
         self._load_calibration_times()
         self.rooms: dict[str, RoomRuntime] = {r.id: RoomRuntime(cfg, r, self.radar) for r in cfg.rooms}
+        self.floor_runtimes: dict[str, RoomRuntime] = {}
+        self._floor_key: str | None = None
         self._load_activity()
         self._activity_saved = time.monotonic()
         self.layout_listeners: list = []   # Called after layout changes
@@ -638,6 +692,60 @@ class Engine:
                 cb()
             except Exception:  # noqa: BLE001
                 log.exception("Layout listener failed")
+
+    # ----------------------------------------------------------- floor mode
+    def _floor_names(self) -> set[str]:
+        return {frt.room.floor for frt in self.floor_runtimes.values()}
+
+    def _sync_floor_runtimes(self) -> None:
+        """(Re)build floor runtimes when floor nodes or room shapes change."""
+        virtual = {f.id: self.cfg.floor_virtual_room(f) for f in self.cfg.floors}
+        virtual = {k: v for k, v in virtual.items() if v is not None}
+        key = json.dumps({k: v.model_dump() for k, v in virtual.items()}, sort_keys=True)
+        if key == self._floor_key:
+            return
+        self._floor_key = key
+        old = self.floor_runtimes
+        self.floor_runtimes = {}
+        for fid, room in virtual.items():
+            rt = RoomRuntime(self.cfg, room, self.radar)
+            prev = old.get(fid)
+            if prev is not None and (prev.room.width, prev.room.depth) == (room.width, room.depth):
+                rt.tracker, rt.body_memory = prev.tracker, prev.body_memory
+            self.floor_runtimes[fid] = rt
+        for rt in self.rooms.values():
+            rt._floor_cells = None
+
+    @staticmethod
+    def _rooms_by_link_disturbance(frt: "RoomRuntime", members: list, scores: dict) -> list:
+        """Floor mode fallback when the floor is occupied but nobody can be located:
+        the room(s) through which most of the disturbed link length runs."""
+        pos = frt.positions
+        weight = {rt.room.id: 0.0 for rt in members}
+        ts = np.linspace(0.0, 1.0, 21)
+        for k in frt.keys:
+            sc = scores.get(k)
+            if sc is None or sc.total <= 1.0:
+                continue
+            a, b = pos[k[0]], pos[k[1]]
+            for rt in members:
+                r = rt.room
+                inside = sum(r.contains(a.x + t * (b.x - a.x) - r.plan_x, a.y + t * (b.y - a.y) - r.plan_y)
+                             for t in ts) / len(ts)
+                weight[r.id] += sc.total * inside
+        best = max(weight.values(), default=0.0)
+        if best <= 0:
+            return []
+        return [rt for rt in members if weight[rt.room.id] >= 0.6 * best]
+
+    def set_floor_layout(self, floor_id: str, nodes: list[dict]) -> None:
+        """Place nodes for floor mode (floor coordinates)."""
+        with self.lock:
+            floor = self._floor(floor_id)
+            if floor is None:
+                raise ValueError(f"Unknown floor {floor_id!r}")
+            floor.nodes = [Node.model_validate(n) for n in nodes]
+            self._save_layout()
 
     def set_layout(self, room_id: str, nodes: list[dict]) -> None:
         with self.lock:
@@ -1072,7 +1180,18 @@ class Engine:
             self._finish_calibration()
 
         for rt in self.rooms.values():
-            rt.process(now, scores, self.posture, calibrating, self.links)
+            if not (rt.uses_floor() and rt.room.floor in self._floor_names()):
+                rt.process(now, scores, self.posture, calibrating, self.links)
+        self._sync_floor_runtimes()
+        for frt in self.floor_runtimes.values():
+            frt.process(now, scores, self.posture, calibrating, self.links)
+            members = [rt for rt in self.rooms.values() if rt.room.floor == frt.room.floor and rt.uses_floor()]
+            for rt in members:
+                rt.apply_floor(frt, now)
+            if frt.presence and not any(rt.tracks for rt in members) and not calibrating:
+                for rt in self._rooms_by_link_disturbance(frt, members, scores):
+                    rt.last_evidence = now
+                    rt.presence, rt.count = True, max(rt.count, 1)
         if not calibrating:
             self._update_auto_calibration(now)
 
@@ -1134,7 +1253,9 @@ class Engine:
                            "rooms": [r["id"] for r in fr],
                            "presence": any(r["presence"] for r in fr),
                            "count": sum(r["count"] for r in fr),
-                           "plan": f.plan.model_dump() if f.plan else None})
+                           "plan": f.plan.model_dump() if f.plan else None,
+                           "nodes": [n.model_dump() for n in f.nodes],
+                           "floor_mode": f.id in self.floor_runtimes})
 
         links = []
         for (tx, rx), l in self.links.items():

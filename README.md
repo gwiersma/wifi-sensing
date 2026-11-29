@@ -469,6 +469,24 @@ Simulation results for one room with 6 nodes
   Real-world accuracy is unverified. Nodes at three heights help children.
 - Real homes differ from simulation. Please share results from the test plan.
 
+## Fewer nodes: floor mode
+
+Instead of 3–4 nodes per room you can sense a **whole floor** with a few nodes.
+Give the floor nodes in floor coordinates (`floors[].nodes`, or `PUT
+/api/floors/{id}/layout`) and leave the rooms without nodes of their own.
+- The floor is sensed as one area.
+- People are assigned to the room whose shape contains them.
+- When the floor is clearly occupied but nobody can be located, the room(s) with the most disturbed link length get presence.
+
+Rooms with their own nodes keep per-room sensing, so you can mix both: floor mode for hallways and bedrooms, per-room nodes for the living room.
+
+| demo house: 3 rooms on 2 floors | nodes | presence per room correct | median position error |
+|---|---|---|---|
+| per room (6 per room) | 18 | 94 % | 0.56 m |
+| floor mode (4 per floor, at the corners) | 8 | 75 % | 0.48 m |
+
+Four corner nodes cover a single room or a small floor well. On a large floor (> ~40 m²) links along the outer walls miss people in the middle. Add 1–2 nodes on interior walls, so links cross every room, and keep mixing low and high nodes.
+
 ## Hardware requirements (server)
 
 The server is light. Measure your own setup with `python -m wifisense.bench`.
