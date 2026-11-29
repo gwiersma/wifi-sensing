@@ -295,6 +295,25 @@ For a Linux WiFi adapter in monitor mode, enable `monitor.enabled`, keep
 the adapter. Set the interface under `config.sources.monitor.interface`. The
 pod runs as root with `NET_ADMIN` and `NET_RAW` in this mode.
 
+
+### Security settings
+
+The chart's defaults follow the Kubernetes *restricted* profile as far as the app allows:
+- the pod runs non-root (uid/gid 10001) with `seccompProfile: RuntimeDefault` and no service account token;
+- `allowPrivilegeEscalation: false`, `privileged: false` and **`readOnlyRootFilesystem: true`**, with only `/data` (PVC) and a small `/tmp` writable;
+- **`capabilities.drop: [ALL]`**.
+
+All of it can be changed via `podSecurityContext` and `securityContext` in `values.yaml`.
+
+There is **one exception**: `monitor.enabled: true` adds `NET_ADMIN` and `NET_RAW` and runs as root, because a WiFi adapter in monitor mode needs a raw socket. Leave it off unless you use that source.
+
+`networkPolicy.enabled` restricts:
+- HTTP to `httpFrom`;
+- UDP 5566 to `csiFrom`;
+- egress, optionally, to DNS plus your own rules (MQTT, OIDC).
+
+Most CNIs don't enforce NetworkPolicies on `hostNetwork` pods, so they only take effect with `hostNetwork: false`. `hostNetwork`/`hostPort` don't pass the *baseline* Pod Security Standard. With the default, use a namespace labelled `pod-security.kubernetes.io/enforce=privileged`, or `hostNetwork: false` with a LoadBalancer/NodePort Service, which works under *restricted*.
+
 ## Authentication (OIDC)
 
 > [!WARNING]

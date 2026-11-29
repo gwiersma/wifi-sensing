@@ -42,7 +42,7 @@ def test_default_chart(render):
     container, = pod["containers"]
     chart = yaml.safe_load((CHART / "Chart.yaml").read_text())
     assert container["image"] == f"ghcr.io/gwiersma/wifi-sensing:{chart['appVersion']}"
-    assert container["securityContext"]["runAsNonRoot"] is True
+    assert pod["securityContext"]["runAsNonRoot"] is True
     assert container["securityContext"]["capabilities"] == {"drop": ["ALL"]}
     assert container["resources"] == {
         "requests": {"cpu": "50m", "memory": "128Mi"},
@@ -50,7 +50,7 @@ def test_default_chart(render):
     }
     for name in ("readinessProbe", "livenessProbe"):
         assert container[name]["httpGet"] == {"path": "/healthz", "port": "http"}
-    assert {mount["mountPath"] for mount in container["volumeMounts"]} == {"/config", "/data"}
+    assert {mount["mountPath"] for mount in container["volumeMounts"]} == {"/config", "/data", "/tmp"}
     volumes = {volume["name"]: volume for volume in pod["volumes"]}
     assert volumes["data"]["persistentVolumeClaim"]["claimName"] == manifests["PersistentVolumeClaim"]["metadata"]["name"]
     assert volumes["config"]["configMap"]["name"] == manifests["ConfigMap"]["metadata"]["name"]
@@ -158,3 +158,53 @@ def test_unicast_service(render, service_type):
     ]
     if service_type == "NodePort":
         assert [p["nodePort"] for p in service["ports"]] == [30080, 30566]
+
+
+def _pod(objects):
+    return objects["Deployment"]["spec"]["template"]["spec"]
+
+
+def test_security_defaults_are_restricted(render):
+    pod = _pod(render())
+    psc = pod["securityContext"]
+    assert psc["runAsNonRoot"] is True and psc["runAsUser"] == 10001
+    assert psc["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert pod["automountServiceAccountToken"] is False
+    sc = pod["containers"][0]["securityContext"]
+    assert sc["allowPrivilegeEscalation"] is False and sc["privileged"] is False
+    assert sc["readOnlyRootFilesystem"] is True
+    assert sc["capabilities"] == {"drop": ["ALL"]}
+    mounts = {m["mountPath"] for m in pod["containers"][0]["volumeMounts"]}
+    assert "/tmp" in mounts and "/data" in mounts
+
+
+def test_monitor_adds_only_network_capabilities(render):
+    pod = _pod(render({"monitor": {"enabled": True}}))
+    sc = pod["containers"][0]["securityContext"]
+    assert sorted(sc["capabilities"]["add"]) == ["NET_ADMIN", "NET_RAW"]
+    assert sc["capabilities"]["drop"] == ["ALL"] and sc["readOnlyRootFilesystem"] is True
+    assert sc["runAsUser"] == 0 and sc["allowPrivilegeEscalation"] is False
+
+
+def test_security_context_is_configurable(render):
+    pod = _pod(render({"securityContext": {"readOnlyRootFilesystem": False, "allowPrivilegeEscalation": False,
+                                           "capabilities": {"drop": ["ALL"], "add": ["SYS_TIME"]}},
+                       "podSecurityContext": {"runAsNonRoot": True, "runAsUser": 2000},
+                       "tolerations": [{"key": "iot", "operator": "Exists"}], "priorityClassName": "home"}))
+    sc = pod["containers"][0]["securityContext"]
+    assert sc["readOnlyRootFilesystem"] is False and sc["capabilities"]["add"] == ["SYS_TIME"]
+    assert pod["securityContext"]["runAsUser"] == 2000
+    assert pod["tolerations"][0]["key"] == "iot" and pod["priorityClassName"] == "home"
+
+
+def test_network_policy(render):
+    assert "NetworkPolicy" not in render()
+    np = render({"hostNetwork": False, "networkPolicy": {
+        "enabled": True, "csiFrom": [{"ipBlock": {"cidr": "192.168.10.0/24"}}],
+        "egress": {"enabled": True, "dns": True,
+                   "rules": [{"to": [{"ipBlock": {"cidr": "192.168.1.10/32"}}],
+                              "ports": [{"protocol": "TCP", "port": 1883}]}]}}})["NetworkPolicy"]["spec"]
+    assert set(np["policyTypes"]) == {"Ingress", "Egress"}
+    udp = next(r for r in np["ingress"] if r["ports"][0]["protocol"] == "UDP")
+    assert udp["from"][0]["ipBlock"]["cidr"] == "192.168.10.0/24"
+    assert any(p.get("port") == 1883 for r in np["egress"] for p in r.get("ports", []))

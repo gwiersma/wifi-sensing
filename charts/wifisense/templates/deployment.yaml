@@ -18,8 +18,14 @@ spec:
     metadata:
       labels:
         {{- include "wifisense.selectorLabels" . | nindent 8 }}
-      {{- if or (not .Values.existingConfigMap) (and .Values.secrets (not .Values.existingSecret)) }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if or (not .Values.existingConfigMap) (and .Values.secrets (not .Values.existingSecret)) .Values.podAnnotations }}
       annotations:
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         {{- if not .Values.existingConfigMap }}
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- end }}
@@ -32,10 +38,24 @@ spec:
       automountServiceAccountToken: false
       hostNetwork: {{ .Values.hostNetwork }}
       dnsPolicy: {{ ternary "ClusterFirstWithHostNet" "ClusterFirst" .Values.hostNetwork }}
+      {{- $podSec := deepCopy .Values.podSecurityContext }}
+      {{- if .Values.monitor.enabled }}
+      {{- $_ := set $podSec "runAsNonRoot" false }}
+      {{- $_ := set $podSec "runAsUser" 0 }}
+      {{- end }}
       securityContext:
-        fsGroup: 10001
-        seccompProfile:
-          type: RuntimeDefault
+        {{- toYaml $podSec | nindent 8 }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -44,16 +64,19 @@ spec:
         - name: wifisense
           image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- $sec := deepCopy .Values.securityContext }}
+          {{- $caps := default (dict) $sec.capabilities }}
+          {{- $add := default (list) $caps.add }}
+          {{- if .Values.monitor.enabled }}
+          {{- $add = concat $add (list "NET_ADMIN" "NET_RAW") | uniq }}
+          {{- $_ := set $sec "runAsNonRoot" false }}
+          {{- $_ := set $sec "runAsUser" 0 }}
+          {{- end }}
+          {{- $_ := set $caps "add" $add }}
+          {{- if not $add }}{{- $_ := unset $caps "add" }}{{- end }}
+          {{- $_ := set $sec "capabilities" $caps }}
           securityContext:
-            allowPrivilegeEscalation: false
-            runAsNonRoot: {{ not .Values.monitor.enabled }}
-            runAsUser: {{ ternary 0 10001 .Values.monitor.enabled }}
-            runAsGroup: 10001
-            capabilities:
-              drop: ["ALL"]
-              {{- if .Values.monitor.enabled }}
-              add: ["NET_ADMIN", "NET_RAW"]
-              {{- end }}
+            {{- toYaml $sec | nindent 12 }}
           ports:
             - name: http
               containerPort: 8080
@@ -83,6 +106,8 @@ spec:
               readOnly: true
             - name: data
               mountPath: /data
+            - name: tmp
+              mountPath: /tmp
           readinessProbe:
             httpGet:
               path: /healthz
@@ -101,6 +126,9 @@ spec:
             items:
               - key: config.yaml
                 path: config.yaml
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.tmpSizeLimit }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ default (include "wifisense.fullname" .) .Values.persistence.existingClaim }}

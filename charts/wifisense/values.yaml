@@ -87,3 +87,72 @@ resources:
   limits:
     cpu: 500m
     memory: 256Mi
+
+# ---------------------------------------------------------------- security
+# Pod-level security context. Defaults follow the Kubernetes "restricted"
+# profile as far as the app allows. Monitor mode (below) is the only exception.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level security context.
+securityContext:
+  privileged: false
+  allowPrivilegeEscalation: false
+  # The root filesystem is read-only; the app writes only to /data (PVC) and /tmp (emptyDir).
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+    # Extra capabilities, if your environment needs them (normally empty).
+    add: []
+  # When monitor.enabled is true the chart adds NET_ADMIN and NET_RAW and runs the
+  # container as root (uid 0), because putting a WiFi adapter in monitor mode and
+  # opening a raw packet socket require them. Leave monitor disabled unless you need it.
+
+# Size limit of the writable /tmp (emptyDir) used with readOnlyRootFilesystem.
+tmpSizeLimit: 64Mi
+
+# NetworkPolicy. NOTE: most CNIs do NOT apply NetworkPolicies to pods with
+# hostNetwork: true. It only takes effect with hostNetwork: false (unicast setups).
+networkPolicy:
+  enabled: false
+  # Who may reach the web UI/API on TCP 8080 (NetworkPolicy "from" entries).
+  # Example: the ingress controller namespace, or your LAN.
+  httpFrom: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: ingress-nginx
+  #  - ipBlock:
+  #      cidr: 192.168.1.0/24
+  # Where the ESP32 nodes send UDP 5566 from (normally your IoT/LAN subnet).
+  csiFrom: []
+  #  - ipBlock:
+  #      cidr: 192.168.10.0/24
+  egress:
+    # Restrict outgoing traffic. When enabled, only DNS plus the rules below are allowed.
+    enabled: false
+    # Allow DNS to kube-dns / CoreDNS.
+    dns: true
+    # Extra egress rules: MQTT broker, OIDC issuer (443), OTA clients, ...
+    rules: []
+    #  - to:
+    #      - ipBlock: {cidr: 192.168.1.10/32}
+    #    ports:
+    #      - {protocol: TCP, port: 1883}
+
+# Scheduling
+priorityClassName: ""
+tolerations: []
+affinity: {}
+
+# Pod Security Admission: hostNetwork and hostPort violate the "baseline" and
+# "restricted" Pod Security Standards. With the default hostNetwork: true, deploy
+# into a namespace labelled pod-security.kubernetes.io/enforce=privileged, or use
+# hostNetwork: false with a LoadBalancer/NodePort Service (works with "restricted").
+podLabels: {}
+podAnnotations: {}

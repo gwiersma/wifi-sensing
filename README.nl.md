@@ -285,6 +285,25 @@ de adapter te plaatsen. Stel de interface in via
 `config.sources.monitor.interface`. In deze modus draait de pod als root met
 `NET_ADMIN` en `NET_RAW`.
 
+
+### Beveiligingsinstellingen
+
+De standaardinstellingen van de chart volgen het Kubernetes-*restricted*-profiel voor zover de app dat toelaat:
+- de pod draait non-root (uid/gid 10001) met `seccompProfile: RuntimeDefault` en zonder serviceaccount-token;
+- `allowPrivilegeEscalation: false`, `privileged: false` en **`readOnlyRootFilesystem: true`**, waarbij alleen `/data` (PVC) en een kleine `/tmp` schrijfbaar zijn;
+- **`capabilities.drop: [ALL]`**.
+
+Alles is aan te passen via `podSecurityContext` en `securityContext` in `values.yaml`.
+
+Er is **één uitzondering**: `monitor.enabled: true` voegt `NET_ADMIN` en `NET_RAW` toe en draait als root, omdat een WiFi-adapter in monitor mode een raw socket nodig heeft. Laat dit uit als je die bron niet gebruikt.
+
+`networkPolicy.enabled` beperkt:
+- HTTP tot `httpFrom`;
+- UDP 5566 tot `csiFrom`;
+- uitgaand verkeer, optioneel, tot DNS plus je eigen regels (MQTT, OIDC).
+
+De meeste CNI's handhaven NetworkPolicies niet voor `hostNetwork`-pods; ze werken dus alleen met `hostNetwork: false`. `hostNetwork`/`hostPort` voldoen niet aan de *baseline*-Pod-Security-Standard. Gebruik met de standaardinstelling een namespace met het label `pod-security.kubernetes.io/enforce=privileged`, of `hostNetwork: false` met een LoadBalancer/NodePort-Service; dat werkt onder *restricted*.
+
 ## Authenticatie (OIDC)
 
 > [!WARNING]
