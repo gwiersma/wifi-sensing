@@ -40,7 +40,7 @@
   const ADMIN_ONLY = [
     "[data-admin-only]", "#new-floor", "#floor-form", "#floorplan-form", "#edit-rooms", "#new-room", "#draw-room",
     "#new-zone", "#create-room", "#draw-room-form", "#room-editor", "#activity-reset", "[data-suggestion]",
-    "#edit-layout", "[data-add]", "#flash-link", 'a[href="/ota"]', ".card:has(#cal-room)", ".card:has(#train-rec)",
+    "#edit-layout", "[data-add]", "#floor-nodes", "#floor-node-editor", "[data-add-floor]", "#flash-link", 'a[href="/ota"]', ".card:has(#cal-room)", ".card:has(#train-rec)",
   ];
 
   function render(info) {

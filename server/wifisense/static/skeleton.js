@@ -100,6 +100,7 @@ class PlanSkeletons {
     this.tracks = new Map();
     this.origins = new Map();
     this.nextId = 0;
+    this.labelK = 1;   // SVG units per CSS pixel (labels keep a constant screen size)
     this.frame = (now) => this.animate(now);
   }
 
@@ -153,6 +154,7 @@ class PlanSkeletons {
         const detail = this.detailLabel(person);
         if (track.title.textContent !== title) track.title.textContent = title;
         if (track.detail.textContent !== detail) track.detail.textContent = detail;
+        if (track.labelText !== title + detail) { track.labelText = title + detail; track.labelWidth = 0; }
       }
     }
     if (this.request == null && this.tracks.size) this.request = requestAnimationFrame(this.frame);
@@ -183,6 +185,7 @@ class PlanSkeletons {
     const track = {
       roomId, group, pose, bones, dots, head, label, title, detail, symbolId, weights,
       trail, trailPaths, points: [], body: null, pet: null, fallState: null,
+      labelBase: 0, labelShift: 0, labelWidth: 0, labelText: "",
       target: person, posture: person.posture,
       fromWeights: weights, toWeights: weights, blend: 1,
       x: person.x, y: person.y, vx: 0, vy: 0, opacity: 0,
@@ -238,8 +241,71 @@ class PlanSkeletons {
         this.updateTrail(track, now / 1000);
       }
     }
+    this.stackLabels(dt);
     this.request = this.tracks.size ? requestAnimationFrame(this.frame) : null;
     if (this.request == null) this.previousFrame = null;
+  }
+
+  // Floor position in SVG units, or null when the room is not on the map.
+  anchor(track, target = false) {
+    const origin = this.origins.get(track.roomId);
+    if (!origin) return null;
+    const p = target ? track.target : track;
+    return { x: (origin.x + p.x) * this.scale, y: (origin.y + p.y) * this.scale };
+  }
+
+  // Name and posture label size in CSS pixels, measured once per text change.
+  labelSize(track) {
+    if (!track.labelWidth) {
+      let width = 0;
+      try { width = Math.max(track.title.getComputedTextLength(), track.detail.getComputedTextLength()); } catch { /* Hidden. */ }
+      track.labelWidth = width || Math.max(track.title.textContent.length * 7, track.detail.textContent.length * 6.2);
+    }
+    return { width: track.labelWidth + 8, height: 32 };
+  }
+
+  labelBox(track, at, k, shift = track.labelShift) {
+    const { width, height } = this.labelSize(track);
+    const top = at.y + track.labelBase + shift;
+    return { x0: at.x - width / 2 * k, y0: top, x1: at.x + width / 2 * k, y1: top + height * k };
+  }
+
+  // Two labels close together stack downwards instead of overlapping.
+  stackLabels(dt) {
+    const k = this.labelK;
+    const placed = [];
+    const visible = [...this.tracks.values()].filter((tr) => tr.present && this.origins.has(tr.roomId));
+    for (const track of visible.sort((a, b) => a.y - b.y || a.x - b.x)) {
+      const at = this.anchor(track);
+      let shift = 0;
+      for (let i = 0; i < 4; i++) {
+        const box = this.labelBox(track, at, k, shift);
+        const hit = placed.find((b) => box.x0 < b.x1 && b.x0 < box.x1 && box.y0 < b.y1 && b.y0 < box.y1);
+        if (!hit) break;
+        shift = hit.y1 - at.y - track.labelBase + 2 * k;
+      }
+      track.labelShift += (shift - track.labelShift) * (1 - Math.exp(-dt * 10));
+      if (Math.abs(track.labelShift - shift) < 0.5) track.labelShift = shift;
+      placed.push(this.labelBox(track, at, k, shift));
+      track.label.setAttribute("transform", `translate(0 ${(track.labelBase + track.labelShift).toFixed(1)})`);
+    }
+  }
+
+  // Boxes (floor SVG units) that people cover: body and label, at their target
+  // positions. k is SVG units per CSS pixel. Used to keep room labels clear.
+  boxes(k = this.labelK) {
+    const out = [];
+    for (const track of this.tracks.values()) {
+      if (!track.present) continue;
+      const at = this.anchor(track, true);
+      if (!at) continue;
+      const pet = track.body === "pet", lying = track.posture === "lying", sitting = track.posture === "sitting";
+      const size = track.body === "child" ? CHILD_SCALE : 1;
+      const [half, height] = pet ? [50, 60] : lying ? [100 * size, 70 * size] : [45 * size, (sitting ? 125 : 180) * size];
+      out.push({ x0: at.x - Math.max(half, 38), y0: at.y - height, x1: at.x + Math.max(half, 38), y1: at.y + 14 });
+      out.push(this.labelBox(track, at, k));
+    }
+    return out;
   }
 
   step(track, dt) {
@@ -292,7 +358,7 @@ class PlanSkeletons {
     track.head.setAttribute("cx", head.reduce((sum, p) => sum + p.x, 0) / head.length);
     track.head.setAttribute("cy", head.reduce((sum, p) => sum + p.y, 0) / head.length);
     const base = Math.max(0, ...points.map((p) => p.y));
-    track.label.setAttribute("transform", `translate(0 ${base.toFixed(1)})`);
+    track.labelBase = base;
   }
 
   // A simple side-view dog/cat, facing its direction of motion.
@@ -320,7 +386,7 @@ class PlanSkeletons {
       }
     }
     track.petPath.setAttribute("d", d);
-    track.label.setAttribute("transform", "translate(0 4)");
+    track.labelBase = 4;
   }
 
   // Keep the last TRAIL_SECONDS of positions and draw them as segments that fade with age.
