@@ -30,22 +30,29 @@
 <main class="layout">
   <section class="plan-wrap">
     <div class="plan-tools">
-      <label><input type="checkbox" id="opt-heat" checked> <span data-i18n="heatmap"></span></label>
-      <label><input type="checkbox" id="opt-activity"> <span data-i18n="activity"></span></label>
-      <select id="activity-posture" data-i18n-aria-label="activityPosture" hidden>
-        <option value="total" data-i18n="allPostures"></option>
-        <option value="walking" data-i18n="posture.walking"></option>
-        <option value="standing" data-i18n="posture.standing"></option>
-        <option value="sitting" data-i18n="posture.sitting"></option>
-        <option value="lying" data-i18n="posture.lying"></option>
-      </select>
-      <label><input type="checkbox" id="opt-links"> <span data-i18n="links"></span></label>
-      <label><input type="checkbox" id="opt-truth" checked> <span data-i18n="simulationTruth"></span></label>
-      <label hidden><input type="checkbox" id="opt-floorplan" checked> <span data-i18n="floorPlan"></span></label>
+      <div class="layers" role="group" data-i18n-aria-label="mapLayers">
+        <label class="chip"><input type="checkbox" id="opt-heat" checked> <span data-i18n="heatmap"></span></label>
+        <label class="chip"><input type="checkbox" id="opt-activity"> <span data-i18n="activity"></span></label>
+        <select id="activity-posture" data-i18n-aria-label="activityPosture" hidden>
+          <option value="total" data-i18n="allPostures"></option>
+          <option value="walking" data-i18n="posture.walking"></option>
+          <option value="standing" data-i18n="posture.standing"></option>
+          <option value="sitting" data-i18n="posture.sitting"></option>
+          <option value="lying" data-i18n="posture.lying"></option>
+        </select>
+        <label class="chip"><input type="checkbox" id="opt-nodes" checked> <span data-i18n="nodes"></span></label>
+        <label class="chip"><input type="checkbox" id="opt-links"> <span data-i18n="links"></span></label>
+        <label class="chip"><input type="checkbox" id="opt-privacy" checked> <span data-i18n="privacyZones"></span></label>
+        <label class="chip"><input type="checkbox" id="opt-zones" checked> <span data-i18n="zones"></span></label>
+        <label class="chip"><input type="checkbox" id="opt-truth" checked> <span data-i18n="simulationTruth"></span></label>
+        <label class="chip" hidden><input type="checkbox" id="opt-floorplan" checked> <span data-i18n="floorPlan"></span></label>
+      </div>
+      <div class="edit-tools">
       <button type="button" id="edit-rooms" class="small ghost" aria-pressed="false" disabled data-i18n="layout"></button>
       <button type="button" id="new-room" class="small ghost" aria-expanded="false" hidden data-i18n="addRoom"></button>
       <button type="button" id="draw-room" class="small ghost" aria-pressed="false" hidden></button>
       <button type="button" id="new-zone" class="small ghost" aria-pressed="false" hidden data-i18n="addZone"></button>
+      </div>
     </div>
     <form id="create-room" class="room-form create-room" hidden>
       <fieldset class="row">
@@ -60,6 +67,7 @@
     <p id="empty-floor" class="hint" hidden></p>
     <p id="room-edit-status" class="hint" role="status" hidden></p>
     <p id="activity-status" class="hint error" role="status" hidden></p>
+    <div class="map">
     <svg id="plan" class="plan" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <pattern id="privacy-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -73,14 +81,31 @@
           <rect width="100" height="100" fill="url(#snap-grid)"/>
           <path class="grid-major" d="M100 0H0V100"/>
         </pattern>
+        <pattern id="floor-texture" width="50" height="50" patternUnits="userSpaceOnUse">
+          <path class="floor-texture-line" d="M50 0H0V50"/>
+        </pattern>
+        <symbol id="icon-living" viewBox="0 0 24 24"><path d="M5 11V8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3M3 11a2 2 0 0 1 2 2v2h14v-2a2 2 0 1 1 4 0v4H1v-4a2 2 0 0 1 2-2zM4 17v2M20 17v2"/></symbol>
+        <symbol id="icon-kitchen" viewBox="0 0 24 24"><path d="M4 10h16v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4zM2 10h20M9 7c0-1.2 1.2-1.2 1.2-2.4M14 7c0-1.2 1.2-1.2 1.2-2.4"/></symbol>
+        <symbol id="icon-bed" viewBox="0 0 24 24"><path d="M3 19V6M3 15h18v4M21 15v-2a3 3 0 0 0-3-3h-7v5M7 12.5h.01"/><circle cx="7" cy="12" r="1.8"/></symbol>
+        <symbol id="icon-bath" viewBox="0 0 24 24"><path d="M3 12h18v2a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5zM6 12V6a2 2 0 0 1 4 0M7 19l-1 2M17 19l1 2"/></symbol>
+        <symbol id="icon-office" viewBox="0 0 24 24"><path d="M3 5h18v11H3zM8 20h8M12 16v4"/></symbol>
+        <symbol id="icon-other" viewBox="0 0 24 24"><path d="M6 21V4h12v17M3 21h18M14.5 12.5h.01"/></symbol>
       </defs>
       <g id="plan-image" aria-hidden="true"></g>
       <g id="plan-rooms"></g>
       <g id="plan-grid" aria-hidden="true"></g>
+      <g id="plan-trails" aria-hidden="true"></g>
       <g id="plan-skeletons" aria-hidden="true"></g>
       <g id="room-draft" aria-hidden="true"></g>
       <g id="plan-marks" aria-hidden="true"></g>
     </svg>
+    <div class="map-controls" id="map-controls">
+      <button type="button" id="map-zoom-in" class="map-button" data-i18n-aria-label="zoomIn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button type="button" id="map-zoom-out" class="map-button" data-i18n-aria-label="zoomOut"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      <button type="button" id="map-fit" class="map-button" data-i18n-aria-label="fitFloor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+    </div>
+    <section id="room-sheet" class="room-sheet" aria-labelledby="sheet-title" hidden></section>
+    </div>
     <div id="excluded-link-tooltip" role="tooltip" hidden data-i18n="excludedLink"></div>
     <div class="legend">
       <span><i class="node low"></i><span data-i18n="lowNode"></span></span>
@@ -153,6 +178,7 @@
 <script src="/static/i18n.js"></script>
 <script src="/static/skeleton.js"></script>
 <script src="/static/room-editor.js"></script>
+<script src="/static/map-view.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -123,6 +123,7 @@ const I18n = (() => {
     "occupied": { en: "Occupied", nl: "Bezet" },
     "noRoomSelected": { en: "No room selected", nl: "Geen ruimte geselecteerd" },
     "personLabel": { en: "Person {id}", nl: "Persoon {id}" },
+    "petLabel": { en: "Pet {id}", nl: "Huisdier {id}" },
     "method.heuristic": { en: "heuristic", nl: "heuristiek" },
     "method.trained": { en: "trained model", nl: "getraind model" },
     "confidence": { en: "Confidence {percent}%", nl: "Zekerheid {percent}%" },
@@ -268,6 +269,38 @@ const I18n = (() => {
     "flash.noSerial": { en: "Web Serial is unavailable. Use desktop Chrome or Edge.", nl: "Web Serial is niet beschikbaar. Gebruik Chrome of Edge op een computer." },
     "flash.bundleReadFailed": { en: "Could not read the firmware bundle.", nl: "Kan het firmwarepakket niet lezen." },
     "flash.settingsFailed": { en: "Could not read the node settings.", nl: "Kan de node-instellingen niet lezen." },
+    "mapLayers": { en: "Map layers", nl: "Kaartlagen" },
+    "privacyZones": { en: "Privacy zones", nl: "Privézones" },
+    "zones": { en: "Zones", nl: "Zones" },
+    "zoomIn": { en: "Zoom in", nl: "Inzoomen" },
+    "zoomOut": { en: "Zoom out", nl: "Uitzoomen" },
+    "fitFloor": { en: "Fit floor", nl: "Hele verdieping tonen" },
+    "close": { en: "Close", nl: "Sluiten" },
+    "body.adult": { en: "adult", nl: "volwassene" },
+    "body.child": { en: "child", nl: "kind" },
+    "body.pet": { en: "pet", nl: "huisdier" },
+    "perMinute": { en: "{value} /min", nl: "{value} /min" },
+    "breathing": { en: "Breathing", nl: "Ademhaling" },
+    "heartRate": { en: "Heart rate (radar)", nl: "Hartslag (radar)" },
+    "fallStatus": { en: "Fall", nl: "Val" },
+    "possibleFall": { en: "Possible fall", nl: "Mogelijke val" },
+    "fallChecking": { en: "Checking a possible fall", nl: "Mogelijke val wordt gecontroleerd" },
+    "noFall": { en: "None detected", nl: "Niets gedetecteerd" },
+    "sleep": { en: "Sleep", nl: "Slaap" },
+    "sleepUnknown": { en: "No sleep data yet", nl: "Nog geen slaapgegevens" },
+    "inBed": { en: "In bed", nl: "In bed" },
+    "inBedSince": { en: "In bed since {time}", nl: "In bed sinds {time}" },
+    "notInBed": { en: "Not in bed", nl: "Niet in bed" },
+    "outOfBedCount": { en: "out of bed {count}× tonight", nl: "{count}× uit bed vannacht" },
+    "estimateHint": { en: "Estimates from WiFi signals. Not a medical device or certified alarm.", nl: "Schattingen op basis van wifisignalen. Geen medisch hulpmiddel of gecertificeerd alarm." },
+    "roomIcon": { en: "Icon", nl: "Pictogram" },
+    "icon.auto": { en: "Automatic (from name)", nl: "Automatisch (op naam)" },
+    "icon.living": { en: "Living room", nl: "Woonkamer" },
+    "icon.kitchen": { en: "Kitchen", nl: "Keuken" },
+    "icon.bed": { en: "Bedroom", nl: "Slaapkamer" },
+    "icon.bath": { en: "Bathroom", nl: "Badkamer" },
+    "icon.office": { en: "Office", nl: "Kantoor" },
+    "icon.other": { en: "Other", nl: "Overig" },
     "suggestion.walking": { en: "Walkway", nl: "Looproute" },
     "suggestion.standing": { en: "Standing area", nl: "Staplek" },
     "suggestion.sitting": { en: "Seating area", nl: "Zitplek" },
@@ -341,7 +374,9 @@ const I18n = (() => {
     return labels && Object.values(labels).includes(name) ? t(key) : name;
   }
 
-  return { init, t, translate, roomWarning, postureMethod, suggestionLabel };
+  const locale = () => language === "nl" ? "nl-NL" : "en-GB";
+
+  return { init, t, translate, locale, roomWarning, postureMethod, suggestionLabel };
 })();
 
 globalThis.I18n = I18n;
