@@ -842,9 +842,10 @@ function renderLinks(st) {
   if (!st || !$("#links").closest("details").open) return;
   const rows = [...st.links].sort((a, b) => (b.score ?? -1) - (a.score ?? -1)).map((l) => `
     <tr><td>${esc(l.tx_name)} → ${esc(l.rx_name)}</td><td>${esc(l.rooms.join(", ") || "–")}</td>
-      <td>${fmt(l.rate, 0)} Hz</td><td>${l.calibrated ? "✓" : l.baseline ? th("auto") : "…"}</td>
+      <td>${fmt(l.rate, 0)} Hz</td>
+      <td class="health-${esc(l.health?.status ?? "ok")}">${esc(t(`health.${l.health?.status ?? "ok"}`))}${l.health?.rssi != null ? ` (${fmt(l.health.rssi, 0)} dBm)` : ""}</td><td>${l.calibrated ? "✓" : l.baseline ? th("auto") : "…"}</td>
       <td><span class="bar" style="width:${clamp((l.score ?? 0) * 8, 0, 60)}px"></span> ${fmt(l.score)}</td></tr>`).join("");
-  renderMarkup($("#links"), `<table><tr><th>${th("link")}</th><th>${th("room")}</th><th>${th("rate")}</th><th>${th("baseline")}</th><th>${th("score")}</th></tr>${rows}</table>`);
+  renderMarkup($("#links"), `<table><tr><th>${th("link")}</th><th>${th("room")}</th><th>${th("rate")}</th><th>${th("health")}</th><th>${th("baseline")}</th><th>${th("score")}</th></tr>${rows}</table>`);
 }
 
 // ------------------------------------------------------------------- events

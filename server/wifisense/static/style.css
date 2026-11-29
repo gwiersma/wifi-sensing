@@ -460,3 +460,7 @@ th { color: var(--muted); font-weight: 500; }
 /* Room labels step aside for people (placeRoomLabels in map-view.js). */
 .room-label { transition: transform .35s ease; }
 @media (prefers-reduced-motion: reduce) { .room-label { transition: none; } }
+
+.health-ok { color: #2e7d32; }
+.health-weak_signal, .health-low_rate { color: #b26a00; font-weight: 600; }
+.health-offline { color: #c62828; font-weight: 600; }
