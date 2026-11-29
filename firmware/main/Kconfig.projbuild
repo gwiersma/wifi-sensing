@@ -68,6 +68,27 @@ menu "WiFi Sensing node"
         range 1 50
         default 10
 
+    config WS_SEND_RAW
+        bool "Send raw CSI as WSC1 v1 packets"
+        default n
+        help
+            Enable raw CSI for debugging or comparison with the default WSF1
+            feature summaries. Use a server that supports WSF1 when this is off.
+
+    config WS_FEATURE_WINDOW_MS
+        int "Feature packet window (ms)"
+        depends on !WS_SEND_RAW
+        range 250 500
+        default 500
+        help
+            Use a shorter window to update the server more often.
+
+    config WS_FEATURE_BREATH_RATE_HZ
+        int "Breathing series sample rate (Hz)"
+        depends on !WS_SEND_RAW
+        range 3 5
+        default 5
+
     config WS_HT_LTF
         bool "Also capture HT-LTF CSI (more subcarriers, bigger packets)"
         default n

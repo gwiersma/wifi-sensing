@@ -94,6 +94,8 @@ sources:
   simulator:
     enabled: false
     persons: 3
+    features: false         # simulate WSF1 window summaries
+    feature_window_ms: 500  # 250–500 ms
 
 detection:
   presence_threshold: 0.25
