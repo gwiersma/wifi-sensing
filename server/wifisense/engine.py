@@ -22,6 +22,7 @@ from .sleep import BedState, update as sleep_update
 BED_MARGIN = 0.6   # m around a bed zone that still counts as in bed
 from .i18n import t as tr
 from .link import Baseline, Link, LinkScore
+from .occupancy import OccupancyEstimator, room_features
 from .posture import POSTURES, PostureFeatures, PostureModel, features_dict
 from .protocol import FeatureSample, Sample
 from .sources.radar import RadarStore, RadarTeacher, presence_evidence, vitals
@@ -158,6 +159,10 @@ class Tracker:
 
 
 # -------------------------------------------------------------- per room
+OCCUPANCY_MAX_NODES = 2          # rooms/floors with this many nodes get the occupancy estimate
+OCCUPANCY_MIN_CONFIDENCE = 0.6
+
+
 class RoomRuntime:
     def __init__(self, cfg: Config, room: Room, radar: RadarStore | None = None):
         self.cfg = cfg
@@ -187,6 +192,8 @@ class RoomRuntime:
         self.fall_candidates: list[dict] = []
         self.class_counts = {"adult": 0, "child": 0, "pet": 0}
         self.body_memory = BodyMemory()
+        self.occupancy = OccupancyEstimator()
+        self.occupancy_features: list[float] | None = None
         self._floor_cells = None
         self._fall_reset_at = float("-inf")
         self._last_tick = 0.0
@@ -258,6 +265,7 @@ class RoomRuntime:
 
         room_scores = [scores[k].total for k in self.keys]
         strong = sum(1 for s in room_scores if s > 3.0)
+        occupancy = self._update_occupancy(now, scores, calibrating)
         # Breathing is the strongest proof that a motionless person is still there.
         # A radar is extra evidence; it never creates tracks and respects exclusions.
         # Pets are tracked but are not "someone home": only people count as evidence.
@@ -265,15 +273,38 @@ class RoomRuntime:
         only_pets = bool(self.tracks) and not humans
         evidence = (bool(humans)
                     or (not only_pets and room_scores and strong >= max(2, len(room_scores) // 4))
-                    or (not only_pets and self.breathing_bpm is not None) or self.radar_presence())
+                    or (not only_pets and self.breathing_bpm is not None) or self.radar_presence()
+                    or (not only_pets and occupancy is not None and occupancy["class"] != "empty"
+                        and occupancy["confidence"] >= OCCUPANCY_MIN_CONFIDENCE))
         if evidence and not calibrating:
             self.last_evidence = now
         self.presence = self.last_evidence > 0 and (now - self.last_evidence) < det.person_hold_s
         if not self.presence and not self.tracks:
             self.body_memory.clear()      # everyone left: new arrivals may be someone else
         self.count = len(humans) if humans else (1 if self.presence else 0)
+        if (self.presence and occupancy is not None and occupancy["class"] == "several"
+                and occupancy["confidence"] >= OCCUPANCY_MIN_CONFIDENCE):
+            # two nodes can't separate people on their one line; the disturbance level can
+            self.count = max(self.count, 2)
         self.class_counts = {c: sum(1 for t in self.tracks if t.body_class == c) for c in ("adult", "child", "pet")}
         self.motion_level = float(np.mean([scores[k].motion for k in self.keys])) if self.keys else 0.0
+
+    def sparse(self) -> bool:
+        """Rooms with at most two nodes: too few for tomography to separate people."""
+        return 0 < len(self.room.nodes) <= OCCUPANCY_MAX_NODES
+
+    def _update_occupancy(self, now: float, scores: dict, calibrating: bool) -> dict | None:
+        """Running empty/one/several estimate for sparse rooms (see occupancy.py)."""
+        if not self.sparse():
+            self.occupancy_features = None
+            return None
+        self.occupancy_features = room_features([scores[k].total for k in self.keys],
+                                                [scores[k].motion for k in self.keys])
+        if calibrating:
+            self.occupancy.reset()
+            return None
+        self.occupancy.update(now, self.occupancy_features)
+        return self.occupancy.estimate()
 
     def radar_presence(self) -> bool:
         """Radar presence evidence; ignored when its target is in an excluded spot."""
@@ -291,7 +322,9 @@ class RoomRuntime:
                 out.append(tr(lang, "warn.node_outside", node=n.id, x=n.x, y=n.y))
             elif r.is_excluded(n.x, n.y):
                 out.append(tr(lang, "warn.node_excluded", node=n.id))
-        if 0 < len(r.nodes) < 3:
+        if len(r.nodes) == OCCUPANCY_MAX_NODES:
+            out.append(tr(lang, "warn.two_nodes"))
+        elif 0 < len(r.nodes) < 3:
             out.append(tr(lang, "warn.few_nodes"))
         return out
 
@@ -590,6 +623,7 @@ class RoomRuntime:
             "id": r.id, "name": r.name, "floor": r.floor,
             "width": r.width, "depth": r.depth, "plan_x": r.plan_x, "plan_y": r.plan_y,
             "presence": self.presence, "count": self.count, "motion_level": round(self.motion_level, 2),
+            "occupancy": self.occupancy.estimate() if self.sparse() and not self.uses_floor() else None,
             "adults": self.class_counts["adult"], "children": self.class_counts["child"],
             "pets": self.class_counts["pet"],
             "breathing_bpm": None if self.breathing_bpm is None else round(self.breathing_bpm, 1),
@@ -714,6 +748,8 @@ class Engine:
             prev = old.get(fid)
             if prev is not None and (prev.room.width, prev.room.depth) == (room.width, room.depth):
                 rt.tracker, rt.body_memory = prev.tracker, prev.body_memory
+            if prev is not None:
+                rt.occupancy = prev.occupancy
             self.floor_runtimes[fid] = rt
         for rt in self.rooms.values():
             rt._floor_cells = None
@@ -1256,6 +1292,10 @@ class Engine:
             out.append(tr(lang, f"warn.{scope}aps", aps=" / ".join(aps)))
         return out
 
+    def _floor_occupancy(self, f: Floor) -> dict | None:
+        frt = self.floor_runtimes.get(f.id)
+        return frt.occupancy.estimate() if frt is not None and frt.sparse() else None
+
     def _build_state(self, now: float, scores: dict) -> dict:
         positions = self.cfg.all_positions()
         names = {mac: entries[0][1].id for mac, entries in positions.items()}
@@ -1275,6 +1315,7 @@ class Engine:
                            "plan": f.plan.model_dump() if f.plan else None,
                            "nodes": [n.model_dump() for n in f.nodes],
                            "floor_mode": f.id in self.floor_runtimes,
+                           "occupancy": self._floor_occupancy(f),
                            "warnings": self._channel_warnings([n.mac.lower() for n in f.nodes], "floor_")
                            if f.id in self.floor_runtimes else []})
 
