@@ -2,9 +2,13 @@
 
 > 🇬🇧 English: [README.md](README.md)
 
+> [!WARNING]
+> **Work in progress: nog niet getest in een echt huis.** Alles is ontwikkeld en gemeten met de ingebouwde **simulator**. De firmware bouwt en de tests van de server slagen, maar er is nog geen echte installatie met ESP32's gevalideerd. Nauwkeurigheidscijfers in deze README zijn simulatieresultaten.
+>
+> Gebruik het niet voor veiligheid, gezondheid of beveiliging. Veldtestverslagen via [docs/TESTPLAN.md](docs/TESTPLAN.md) zijn zeer welkom.
+
 Camera-vrije aanwezigheidsdetectie voor Home Assistant met WiFi **Channel State
-Information (CSI)** van goedkope ESP32-borden. Het detecteert **persoonen per
-personen per **ruimte**, hun **positie** en een geschatte **houding** (lopen / staan / zitten /
+Information (CSI)** van goedkope ESP32-borden. Het detecteert **personen per ruimte**, hun **positie** en een geschatte **houding** (lopen / staan / zitten /
 liggen), in **meerdere ruimtes en op meerdere verdiepingen**.
 
 ```
@@ -18,10 +22,7 @@ liggen), in **meerdere ruimtes en op meerdere verdiepingen**.
  in monitor mode (RSSI)          └───────────────────────────────┘
 ```
 
-**Status:** vroege versie, werkt goed in simulatie en is klaar voor testen in de
-praktijk. Verwacht betrouwbare aanwezigheid, maar beschouw tellen en houding als
-schattingen; zie [eerlijke verwachtingen](#eerlijke-verwachtingen) en het
-[testplan voor de praktijk](docs/TESTPLAN.md).
+**Status:** work in progress. Het werkt in simulatie en is klaar voor de eerste veldtests, maar is nog niet getest in echte huizen. In simulatie is aanwezigheid betrouwbaar; tellen, houding en volwassene/kind/huisdier zijn schattingen. Zie [eerlijke verwachtingen](#eerlijke-verwachtingen) en het [testplan voor de echte wereld](docs/TESTPLAN.md).
 
 ## Hoe het werkt
 
