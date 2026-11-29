@@ -704,3 +704,46 @@ def test_bench_smoke():
     from wifisense.bench import run
     r = run(rooms=1, nodes=4, duration=8, people=1, profile=False)
     assert r["packets_per_s"] > 0 and r["cpu_percent_of_one_core"] > 0 and r["peak_rss_mb"] > 0
+
+
+# -------------------------------------------------------------- floor mode
+def _floor_house(tmp_path, seed=1):
+    from wifisense.evaluate import _advance
+    cfg = Config.model_validate({"data_dir": str(tmp_path),
+                                 "sources": {"simulator": {"enabled": True, "persons": 1, "floor_mode": True}},
+                                 "rooms": [{"name": "Bedroom", "floor": "Upstairs", "width": 4, "depth": 3.5}]})
+    prepare_config(cfg)
+    eng = Engine(cfg)
+    t = 1000.0
+    sim = Simulator(cfg, eng.ingest, lambda r, p: eng.sim_truth.__setitem__(r, p), seed=seed, start=t)
+    t = _advance(cfg, eng, sim, t, 3)
+    eng.start_calibration(25)
+    t = _advance(cfg, eng, sim, t, 40)
+    return cfg, eng, sim, t, _advance
+
+
+def test_floor_mode_senses_rooms_without_own_nodes(tmp_path):
+    cfg, eng, sim, t, advance = _floor_house(tmp_path)
+    assert cfg.room("bedroom").nodes == [] and len(cfg.floors[0].nodes) == 4
+    p = sim.persons["bedroom"][0]
+    _freeze(p, 2.0, 1.8, "standing")
+    t = advance(cfg, eng, sim, t, 30)
+    room = eng.state["rooms"][0]
+    assert room["presence"] and room["count"] == 1
+    assert min(np.hypot(q["x"] - 2.0, q["y"] - 1.8) for q in room["persons"]) < 1.0
+    floor = eng.state["floors"][0]
+    assert floor["floor_mode"] and len(floor["nodes"]) == 4
+
+
+def test_floor_layout_api(tmp_path):
+    from fastapi.testclient import TestClient
+    from wifisense.web import Hub, create_app
+    cfg = Config.model_validate({"data_dir": str(tmp_path), "rooms": [{"name": "A", "floor": "G"}]})
+    eng = Engine(cfg)
+    c = TestClient(create_app(eng, Hub()))
+    nodes = [{"id": "n1", "mac": "aa:00:00:00:00:01", "x": 0, "y": 0, "z": 0.5},
+             {"id": "n2", "mac": "aa:00:00:00:00:02", "x": 5, "y": 4, "z": 1.7}]
+    assert c.put("/api/floors/g/layout", json={"nodes": nodes}).status_code == 200
+    assert cfg.floor_virtual_room(cfg.floors[0]) is not None
+    assert Engine(cfg.model_copy(deep=True)).cfg.floors[0].nodes[1].mac == "aa:00:00:00:00:02"
+    assert c.put("/api/floors/nope/layout", json={"nodes": nodes}).status_code == 400

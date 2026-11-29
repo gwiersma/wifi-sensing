@@ -21,6 +21,13 @@ calibration:
 floors:
   - name: Ground floor
     level: 0
+    # Floor mode (fewer nodes): nodes in floor coordinates; rooms on this floor
+    # without own nodes are then sensed by these.
+    # nodes:
+    #   - {id: gf-1, mac: "aa:bb:cc:00:02:01", x: 0.0, y: 0.0, z: 0.5}
+    #   - {id: gf-2, mac: "aa:bb:cc:00:02:02", x: 9.5, y: 0.0, z: 1.7}
+    #   - {id: gf-3, mac: "aa:bb:cc:00:02:03", x: 9.5, y: 4.5, z: 0.5}
+    #   - {id: gf-4, mac: "aa:bb:cc:00:02:04", x: 0.0, y: 4.5, z: 1.7}
   - name: First floor
     level: 1
 

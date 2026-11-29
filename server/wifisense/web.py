@@ -239,6 +239,15 @@ def create_app(engine: Engine, hub: Hub, auth: AuthManager | None = None) -> Fas
             raise HTTPException(400, str(e)) from e
 
     # --------------------------------------------------------------- floors
+    @app.put("/api/floors/{floor_id}/layout")
+    async def put_floor_layout(floor_id: str, req: LayoutReq):
+        """Floor mode: nodes in floor coordinates."""
+        try:
+            engine.set_floor_layout(floor_id, req.nodes)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"ok": True}
+
     @app.get("/api/floors")
     async def floors():
         return [f.model_dump() for f in engine.cfg.floors]

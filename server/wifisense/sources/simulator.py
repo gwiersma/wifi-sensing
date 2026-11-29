@@ -72,9 +72,42 @@ def prepare_config(cfg: Config) -> None:
     if not cfg.rooms_configured:   # Use the demo house when no rooms are configured.
         demo = Config.model_validate({"rooms": DEMO_ROOMS})
         cfg.rooms, cfg.floors = demo.rooms, demo.floors
+    if cfg.sources.simulator.floor_mode:
+        # Floor mode: rooms get no nodes; each floor gets four nodes at its corners,
+        # alternating low (0.5 m) and high (1.7 m).
+        for fi, f in enumerate(cfg.floors):
+            rooms = [r for r in cfg.rooms if r.floor == f.name]
+            if not rooms or len(f.nodes) >= 2:
+                continue
+            w = max(r.plan_x + r.width for r in rooms)
+            d = max(r.plan_y + r.depth for r in rooms)
+            corners = [(0.0, 0.0, 0.5), (w, 0.0, 1.7), (w, d, 0.5), (0.0, d, 1.7)]
+            f.nodes = [Node(id=f"{f.id}-{j + 1}", mac=f"{SIM_MAC_PREFIX}:f{fi:01x}:00:00:{j + 1:02x}", x=x, y=y, z=z)
+                       for j, (x, y, z) in enumerate(corners)]
+            for r in rooms:
+                r.nodes = []
+        return
     for i, r in enumerate(cfg.rooms):
         if not r.nodes:
             r.nodes = default_nodes(r.width, r.depth, i, prefix=r.id)
+
+
+class _Shifted:
+    """A simulated person seen in floor coordinates (room position + plan offset)."""
+
+    def __init__(self, person, dx: float, dy: float):
+        self._p, self._dx, self._dy = person, dx, dy
+
+    def __getattr__(self, name):
+        return getattr(self._p, name)
+
+    @property
+    def x(self) -> float:
+        return self._p.x + self._dx
+
+    @property
+    def y(self) -> float:
+        return self._p.y + self._dy
 
 
 @dataclass
@@ -331,11 +364,32 @@ class Simulator:
                             self._summarize(packet, now)
                         else:
                             self.datagram_sink(packet, now)
-            self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.truth_posture,
-                                  "fallen": p.fall_time is not None, "kind": p.kind,
-                                  "breathing_bpm": None if p.posture in ("walking", "falling")
-                                  else round(p.breathing_bpm, 1)}
-                                 for p in persons if p.present])
+            self._emit_truth(room, persons)
+        self._floor_links(now)
+
+    def _floor_links(self, now: float) -> None:
+        """Floor mode: links between floor nodes see everyone on that floor."""
+        for f in self.cfg.floors:
+            nodes = [n for n in f.nodes if n.mac.startswith(SIM_MAC_PREFIX)]
+            if len(nodes) < 2:
+                continue
+            people = [_Shifted(p, r.plan_x, r.plan_y) for r in self.cfg.rooms if r.floor == f.name
+                      for p in self.persons[r.id]]
+            for a in nodes:
+                for b in nodes:
+                    if a is not b:
+                        packet = self.sample(a, b, people, now)
+                        if self.cfg.sources.simulator.features:
+                            self._summarize(packet, now)
+                        else:
+                            self.datagram_sink(packet, now)
+
+    def _emit_truth(self, room, persons) -> None:
+        self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.truth_posture,
+                              "fallen": p.fall_time is not None, "kind": p.kind,
+                              "breathing_bpm": None if p.posture in ("walking", "falling")
+                              else round(p.breathing_bpm, 1)}
+                             for p in persons if p.present])
 
     async def run(self) -> None:
         rate = self.cfg.sources.simulator.rate_hz
