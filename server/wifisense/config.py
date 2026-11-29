@@ -382,7 +382,15 @@ class Auth(BaseModel):
         return self
 
 
+# Settings applied by `performance: low` unless set explicitly in `detection`.
+LOW_POWER_DETECTION = {"tick_hz": 2.0, "breathing_interval_s": 3.0}
+LOW_POWER_CELL_SIZE = 0.3
+
+
 class Config(BaseModel):
+    # low: for a Raspberry Pi Zero 2 W / Pi 3 class host - fewer state updates,
+    # less frequent breathing analysis, a coarser tomography grid
+    performance: Literal["normal", "low"] = "normal"
     floors: list[Floor] = Field(default_factory=list)
     rooms: list[Room] = Field(default_factory=list)
     sources: Sources = Sources()
@@ -400,6 +408,24 @@ class Config(BaseModel):
     def rooms_configured(self) -> bool:
         """Return False when the configuration defines no rooms and a default room is used."""
         return self._rooms_configured
+
+    @model_validator(mode="before")
+    @classmethod
+    def _performance_profile(cls, data):
+        if isinstance(data, dict) and data.get("performance") == "low":
+            data = dict(data)
+            det = dict(data.get("detection") or {})
+            for k, v in LOW_POWER_DETECTION.items():
+                det.setdefault(k, v)
+            data["detection"] = det
+            rooms = []
+            for r in data.get("rooms") or []:
+                r = dict(r)
+                r.setdefault("cell_size", LOW_POWER_CELL_SIZE)
+                rooms.append(r)
+            if rooms:
+                data["rooms"] = rooms
+        return data
 
     @model_validator(mode="before")
     @classmethod
