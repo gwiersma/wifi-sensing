@@ -24,6 +24,51 @@ from .posture import POSTURES
 from .sources.simulator import Simulator, prepare_config
 
 
+class Accuracy:
+    def __init__(self):
+        self.stats = collections.Counter()
+        self.errors: list[float] = []
+        self.breath_errors: list[float] = []
+        self.confusion = collections.Counter()
+
+    def observe(self, room: dict, truth: list[dict]) -> None:
+        stats = self.stats
+        stats["ticks"] += 1
+        stats["presence_ok"] += room["presence"] == bool(truth)
+        stats["count_ok"] += room["count"] == len(truth)
+        stats[f"diff{room['count'] - len(truth):+d}"] += 1
+        for person in truth:
+            if not room["persons"]:
+                break
+            closest = min(room["persons"], key=lambda p: np.hypot(p["x"] - person["x"], p["y"] - person["y"]))
+            distance = np.hypot(closest["x"] - person["x"], closest["y"] - person["y"])
+            self.errors.append(distance)
+            # Truth carries breathing_bpm only for still people (not walking or falling).
+            if distance < 1.0 and person.get("breathing_bpm") is not None:
+                stats["breath_n"] += 1
+                if closest.get("breathing_bpm") is not None:
+                    stats["breath_reported"] += 1
+                    self.breath_errors.append(abs(closest["breathing_bpm"] - person["breathing_bpm"]))
+            if distance < 1.0:
+                stats["posture_n"] += 1
+                stats["posture_ok"] += closest["posture"] == person["posture"]
+                self.confusion[(person["posture"], closest["posture"])] += 1
+
+    def report(self) -> dict:
+        stats = self.stats
+        ticks = max(stats["ticks"], 1)
+        return {
+            "presence": stats["presence_ok"] / ticks,
+            "count_exact": stats["count_ok"] / ticks,
+            "count_diff": {k[4:]: v / ticks for k, v in sorted(stats.items()) if k.startswith("diff")},
+            "location_median_m": float(np.median(self.errors)) if self.errors else None,
+            "posture": stats["posture_ok"] / max(stats["posture_n"], 1),
+            "breathing_reported": stats["breath_reported"] / max(stats["breath_n"], 1),
+            "breathing_median_error_bpm": float(np.median(self.breath_errors)) if self.breath_errors else None,
+            "confusion": self.confusion,
+        }
+
+
 def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | None = None,
              warmup: float = 60.0, **detection) -> dict:
     raw = {"data_dir": tempfile.mkdtemp(prefix="wifisense-eval-"),
@@ -39,10 +84,7 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
     dt = 1 / rate
     tick_every = max(1, int(round(rate / cfg.detection.tick_hz)))
 
-    stats: collections.Counter = collections.Counter()
-    errors: list[float] = []
-    breath_errors: list[float] = []
-    confusion: collections.Counter = collections.Counter()
+    accuracy = Accuracy()
     t, n = t0, 0
     calibrated = False
     while t < t0 + duration:
@@ -58,39 +100,8 @@ def evaluate(persons: int, duration: float, seed: int = 1, rooms: list[dict] | N
         if t < t0 + warmup:
             continue
         for room in st["rooms"]:
-            truth = [p for p in sim.persons[room["id"]] if p.present]
-            stats["ticks"] += 1
-            stats["presence_ok"] += room["presence"] == bool(truth)
-            stats["count_ok"] += room["count"] == len(truth)
-            stats[f"diff{room['count'] - len(truth):+d}"] += 1
-            for p in truth:
-                if not room["persons"]:
-                    break
-                d = [np.hypot(q["x"] - p.x, q["y"] - p.y) for q in room["persons"]]
-                j = int(np.argmin(d))
-                errors.append(d[j])
-                if d[j] < 1.0 and p.posture not in ("walking", "falling"):
-                    est = room["persons"][j].get("breathing_bpm")
-                    stats["breath_n"] += 1
-                    if est is not None:
-                        stats["breath_reported"] += 1
-                        breath_errors.append(abs(est - p.breathing_bpm))
-                if d[j] < 1.0:
-                    stats["posture_n"] += 1
-                    stats["posture_ok"] += room["persons"][j]["posture"] == p.truth_posture
-                    confusion[(p.truth_posture, room["persons"][j]["posture"])] += 1
-    T = max(stats["ticks"], 1)
-    return {
-        "persons": persons,
-        "presence": stats["presence_ok"] / T,
-        "count_exact": stats["count_ok"] / T,
-        "count_diff": {k[4:]: v / T for k, v in sorted(stats.items()) if k.startswith("diff")},
-        "location_median_m": float(np.median(errors)) if errors else None,
-        "posture": stats["posture_ok"] / max(stats["posture_n"], 1),
-        "breathing_reported": stats["breath_reported"] / max(stats["breath_n"], 1),
-        "breathing_median_error_bpm": float(np.median(breath_errors)) if breath_errors else None,
-        "confusion": confusion,
-    }
+            accuracy.observe(room, eng.sim_truth[room["id"]])
+    return {"persons": persons, **accuracy.report()}
 
 
 def _sim_house(persons: int, seed: int, data_dir: str | None = None, **detection):
@@ -178,10 +189,10 @@ def evaluate_falls(falls: int = 20, normal_minutes: float = 30.0, seed: int = 1,
             "false_alarms": false_alarms, "normal_minutes": normal_minutes, "false_alarm_details": details}
 
 
-def _print(r: dict) -> None:
+def print_report(r: dict, heading: str) -> None:
     loc = f"{r['location_median_m']:.2f} m" if r["location_median_m"] is not None else "–"
     diffs = ", ".join(f"{k}: {v:.0%}" for k, v in r["count_diff"].items())
-    print(f"\n== {r['persons']} person(s)")
+    print(f"\n== {heading}")
     print(f"presence correct     {r['presence']:.0%}")
     print(f"count exactly right  {r['count_exact']:.0%}   (deviation: {diffs})")
     print(f"median position error {loc}")
@@ -210,7 +221,7 @@ def main() -> None:
         print(f"\n== falls\ndetected            {r['detected']}/{r['falls']} (median latency {lat})")
         print(f"false alarms        {r['false_alarms']} in {r['normal_minutes']:.0f} min of normal activity")
     for n in args.persons:
-        _print(evaluate(n, args.duration, seed=args.seed, **det))
+        print_report(evaluate(n, args.duration, seed=args.seed, **det), f"{n} person(s)")
 
 
 if __name__ == "__main__":
