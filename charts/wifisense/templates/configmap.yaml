@@ -1,0 +1,11 @@
+{{- if not .Values.existingConfigMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "wifisense.fullname" . }}
+  labels:
+    {{- include "wifisense.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- include "wifisense.config" . | nindent 4 }}
+{{- end }}

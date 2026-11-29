@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, TypeAdapter, ValidationError, field_validator, model_validator
 
 from .protocol import mac_norm
 
@@ -359,7 +359,7 @@ class Auth(BaseModel):
     session_max_age_s: int = Field(12 * 3600, ge=300, le=30 * 24 * 3600)
     public_base_url: str = ""          # e.g. https://wifisense.example.com (redirect URI = <this>/auth/callback)
     trust_proxy: bool = False          # honour X-Forwarded-Proto/Host from a reverse proxy
-    api_tokens: list[ApiToken] = Field(default_factory=list)
+    api_tokens: list[ApiToken] = Field(default_factory=list)  # or env WIFISENSE_API_TOKENS (JSON)
 
     @field_validator("public_base_url")
     @classmethod
@@ -538,6 +538,11 @@ def _apply_env(cfg: dict) -> dict:
         cfg.setdefault("auth", {}).setdefault("oidc", {})["client_secret"] = secret
     if secret := env.get("WIFISENSE_SESSION_SECRET"):
         cfg.setdefault("auth", {})["session_secret"] = secret
+    if tokens := env.get("WIFISENSE_API_TOKENS"):
+        try:
+            cfg.setdefault("auth", {})["api_tokens"] = TypeAdapter(list[ApiToken]).validate_json(tokens)
+        except ValidationError:
+            raise ValueError("WIFISENSE_API_TOKENS must contain a JSON array of valid API tokens") from None
     return cfg
 
 

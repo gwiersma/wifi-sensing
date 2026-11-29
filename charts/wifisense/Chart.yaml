@@ -1,0 +1,7 @@
+apiVersion: v2
+name: wifisense
+description: WiFi CSI sensing server for Home Assistant
+type: application
+version: 0.1.0
+appVersion: "v0.1.0"
+home: https://github.com/gwiersma/wifi-sensing

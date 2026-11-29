@@ -1,0 +1,158 @@
+# Use host networking to receive UDP broadcasts from ESP32 nodes on the LAN.
+hostNetwork: true
+
+image:
+  repository: ghcr.io/gwiersma/wifi-sensing
+  # Defaults to Chart.appVersion, including the release tag's v prefix.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+service:
+  # Use LoadBalancer or NodePort with hostNetwork: false for unicast.
+  # The Service exposes TCP 8080 (HTTP) and UDP 5566 (CSI).
+  type: ClusterIP
+  # Optional fixed ports for NodePort. Otherwise Kubernetes allocates them.
+  httpNodePort: null
+  csiNodePort: null
+
+persistence:
+  # Volume mounted at /data. Set existingClaim to reuse a PVC in the release namespace.
+  existingClaim: ""
+  size: 1Gi
+  # null uses the cluster default. "" requests a volume with no StorageClass.
+  storageClass: null
+
+# Use a ConfigMap in the release namespace with a config.yaml key.
+# When set, the supplied ConfigMap replaces the generated config entirely.
+existingConfigMap: ""
+# Application configuration from config/config.example.yaml, without secrets.
+# Keep the HTTP and CSI listeners on 0.0.0.0:8080 and 0.0.0.0:5566 respectively.
+# The chart sets sources.monitor.enabled and disables accept_unknown for a generated config.
+config:
+  sources:
+    udp:
+      enabled: true
+      host: "0.0.0.0"
+      port: 5566
+  web:
+    host: "0.0.0.0"
+    port: 8080
+
+# Use a Secret in the release namespace with the environment variable names below.
+existingSecret: ""
+# A Secret is generated from this map when it has entries and existingSecret is empty.
+# Quote values to preserve their string representation. Prefer existingSecret
+# when managing credentials outside Helm.
+secrets: {}
+#  MQTT_HOST: "mqtt.example.internal"
+#  MQTT_PORT: "1883"
+#  MQTT_USERNAME: "wifisense"
+#  MQTT_PASSWORD: ""
+#  WIFISENSE_OIDC_CLIENT_SECRET: ""
+#  WIFISENSE_SESSION_SECRET: ""
+#  WIFISENSE_API_TOKENS: '[]' # JSON list of objects with name, token, and role.
+#  WIFISENSE_OTA_ADMIN_TOKEN: ""
+#  WIFISENSE_OTA_NODE_TOKEN: ""
+
+monitor:
+  # Enable the Linux WiFi monitor source and its NET_ADMIN/NET_RAW capabilities.
+  # Requires host networking and a compatible adapter on the selected node.
+  # Set adapter options under config.sources.monitor. With existingConfigMap,
+  # set sources.monitor.enabled: true and accept_unknown: false in that file.
+  enabled: false
+
+# Select a node with LAN connectivity, access to the PVC, and the adapter if used.
+nodeSelector: {}
+
+ingress:
+  enabled: false
+  # For example, nginx or traefik. Route the root path to include /ws.
+  className: ""
+  annotations: {}
+  host: wifisense.example.com
+  tls:
+    enabled: false
+    # TLS Secret in the release namespace for the configured host.
+    secretName: ""
+
+serviceAccount:
+  create: true
+  # Defaults to the release resource name when created, or "default" otherwise.
+  name: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# ---------------------------------------------------------------- security
+# Pod-level security context. Defaults follow the Kubernetes "restricted"
+# profile as far as the app allows. Monitor mode (below) is the only exception.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level security context.
+securityContext:
+  privileged: false
+  allowPrivilegeEscalation: false
+  # The root filesystem is read-only; the app writes only to /data (PVC) and /tmp (emptyDir).
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+    # Extra capabilities, if your environment needs them (normally empty).
+    add: []
+  # When monitor.enabled is true the chart adds NET_ADMIN and NET_RAW and runs the
+  # container as root (uid 0), because putting a WiFi adapter in monitor mode and
+  # opening a raw packet socket require them. Leave monitor disabled unless you need it.
+
+# Size limit of the writable /tmp (emptyDir) used with readOnlyRootFilesystem.
+tmpSizeLimit: 64Mi
+
+# NetworkPolicy. NOTE: most CNIs do NOT apply NetworkPolicies to pods with
+# hostNetwork: true. It only takes effect with hostNetwork: false (unicast setups).
+networkPolicy:
+  enabled: false
+  # Who may reach the web UI/API on TCP 8080 (NetworkPolicy "from" entries).
+  # Example: the ingress controller namespace, or your LAN.
+  httpFrom: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: ingress-nginx
+  #  - ipBlock:
+  #      cidr: 192.168.1.0/24
+  # Where the ESP32 nodes send UDP 5566 from (normally your IoT/LAN subnet).
+  csiFrom: []
+  #  - ipBlock:
+  #      cidr: 192.168.10.0/24
+  egress:
+    # Restrict outgoing traffic. When enabled, only DNS plus the rules below are allowed.
+    enabled: false
+    # Allow DNS to kube-dns / CoreDNS.
+    dns: true
+    # Extra egress rules: MQTT broker, OIDC issuer (443), OTA clients, ...
+    rules: []
+    #  - to:
+    #      - ipBlock: {cidr: 192.168.1.10/32}
+    #    ports:
+    #      - {protocol: TCP, port: 1883}
+
+# Scheduling
+priorityClassName: ""
+tolerations: []
+affinity: {}
+
+# Pod Security Admission: hostNetwork and hostPort violate the "baseline" and
+# "restricted" Pod Security Standards. With the default hostNetwork: true, deploy
+# into a namespace labelled pod-security.kubernetes.io/enforce=privileged, or use
+# hostNetwork: false with a LoadBalancer/NodePort Service (works with "restricted").
+podLabels: {}
+podAnnotations: {}
