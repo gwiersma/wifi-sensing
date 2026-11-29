@@ -295,6 +295,36 @@ const overlapArea = (a, b) =>
   Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
 const growBox = (b, d) => ({ x0: b.x0 - d, y0: b.y0 - d, x1: b.x1 + d, y1: b.y1 + d });
 
+// Move a person label past each obstruction in its stacking direction.
+function stackLabelBox(box, placed, gap, direction = 1) {
+  const height = box.y1 - box.y0;
+  let hit;
+  while ((hit = placed.find((other) => overlapArea(box, other) > 0))) {
+    const y0 = direction > 0 ? hit.y1 + gap : hit.y0 - gap - height;
+    box = { ...box, y0, y1: y0 + height };
+  }
+  return box;
+}
+
+// Both map views supply candidate anchors and obstacles in their own coordinates.
+function chooseRoomLabelSlot(slots, obstacles, currentSlot, k = 1) {
+  const cost = (slot, pad) => {
+    const box = growBox(slot.box, pad);
+    return obstacles.reduce((sum, other) => sum + overlapArea(box, other), 0);
+  };
+  const centre = slots.find((s) => s.slot === "centre");
+  const current = slots.find((s) => s.slot === currentSlot) ?? centre ?? slots[0];
+  // Hysteresis: return to the centre only with some room to spare.
+  if (centre && current !== centre && !cost(centre, CENTRE_RETURN * k)) return centre;
+  let best = current, bestCost = cost(current, LABEL_MARGIN * k);
+  for (const slot of slots) {
+    if (!bestCost) break;
+    const score = cost(slot, LABEL_MARGIN * k);
+    if (score < bestCost) { best = slot; bestCost = score; }
+  }
+  return best;
+}
+
 // Label extent around its anchor in CSS pixels (see roomLabel() in app.js).
 function roomLabelExtent(el) {
   const name = el.querySelector(".room-name");
@@ -337,14 +367,7 @@ function placeRoomLabels() {
     if (!origin) continue;
     seen.add(id);
     const slots = roomLabelSlots(el, origin, k);
-    const cost = (s, pad) => people.reduce((sum, p) => sum + overlapArea(growBox(s.box, pad), p), 0);
-    const current = slots.find((s) => s.slot === mapView.labelSlots.get(id)) ?? slots[0];
-    let best = current;
-    // Hysteresis: return to the centre only with some room to spare.
-    if (current !== slots[0] && !cost(slots[0], CENTRE_RETURN * k)) best = slots[0];
-    else if (cost(current, LABEL_MARGIN * k)) {
-      best = slots.reduce((a, b) => (cost(b, LABEL_MARGIN * k) < cost(a, LABEL_MARGIN * k) ? b : a));
-    }
+    const best = chooseRoomLabelSlot(slots, people, mapView.labelSlots.get(id), k);
     mapView.labelSlots.set(id, best.slot);
     el.dataset.labelSlot = best.slot;
     // A CSS transform replaces the markup's transform attribute and can be animated.
