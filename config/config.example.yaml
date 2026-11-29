@@ -114,3 +114,25 @@ mqtt:
 
 web:
   port: 8080
+
+# Login for the web UI, REST API and WebSocket. Off by default: anyone who can
+# reach port 8080 then has full access. Turn it on before exposing the UI
+# beyond your LAN. See "Authentication (OIDC)" in the README.
+auth:
+  mode: none            # none | oidc
+  # public_base_url: https://wifisense.example.com   # redirect URI = <this>/auth/callback
+  # trust_proxy: false  # true behind a reverse proxy that sets X-Forwarded-Proto/Host
+  # session_max_age_s: 43200
+  # session_secret: ... # or WIFISENSE_SESSION_SECRET; generated in data_dir when empty
+  # oidc:
+  #   issuer: https://auth.example.com/application/o/wifisense/
+  #   client_id: wifisense
+  #   client_secret: ...  # or WIFISENSE_OIDC_CLIENT_SECRET
+  #   scopes: [openid, profile, email, groups]
+  #   allowed_groups: [wifisense-admins]    # admin role
+  #   allowed_emails: []                    # admin role (verified emails only)
+  #   viewer_groups: [wifisense-viewers]    # read-only role
+  #   viewer_emails: []
+  #   default_role: none                    # none | viewer | admin for users in no list
+  # api_tokens:                             # for scripts; at least 32 characters
+  #   - {name: backup-script, token: ..., role: viewer}
