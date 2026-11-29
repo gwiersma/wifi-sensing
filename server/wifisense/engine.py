@@ -8,6 +8,7 @@ import threading
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,7 @@ from .sleep import BedState, update as sleep_update
 
 BED_MARGIN = 0.6   # m around a bed zone that still counts as in bed
 from .i18n import t as tr
-from .link import Baseline, Link, LinkFeatures, LinkScore
+from .link import Baseline, Link, LinkScore
 from .posture import POSTURES, PostureFeatures, PostureModel, features_dict
 from .protocol import Sample
 from .sources.radar import RadarStore, RadarTeacher, presence_evidence, vitals
@@ -542,12 +543,18 @@ class Engine:
         self.radar = RadarStore(cfg)
         self.radar_teacher = RadarTeacher(self.data_dir / "radar_samples.json")
         self.calibration: dict | None = None
+        self.away = False
+        self._empty_since: float | None = None
+        self._last_calibrated: dict[str, str] = {}
+        self._last_auto_tick: float | None = None
+        self._last_auto_epoch: float | None = None
         self.recording: dict | None = None
         self._stored_baselines: dict[str, dict] = {}
         self.sim_truth: dict[str, list[dict]] = {}
         self.started = time.monotonic()
         self._load_layout()
         self._load_baselines()
+        self._load_calibration_times()
         self.rooms: dict[str, RoomRuntime] = {r.id: RoomRuntime(cfg, r, self.radar) for r in cfg.rooms}
         self._load_activity()
         self._activity_saved = time.monotonic()
@@ -586,6 +593,9 @@ class Engine:
             log.warning("Could not load layout: %s", e)
 
     def _save_layout(self) -> None:
+        self._empty_since = None
+        if self.calibration and self.calibration["automatic"]:
+            self._cancel_calibration()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         data = {"version": 2,
                 "floors": [f.model_dump() for f in self.cfg.floors],
@@ -873,7 +883,7 @@ class Engine:
             link.add(s)
             self.node_seen[s.rx] = s.t
             if not s.from_ap:
-                self.node_seen.setdefault(s.tx, s.t)
+                self.node_seen[s.tx] = s.t
 
     # ------------------------------------------------------------ commands
     def _room_macs(self, room_id: str | None) -> set[str] | None:
@@ -884,27 +894,100 @@ class Engine:
             raise ValueError(f"Unknown room {room_id!r}")
         return set(self.cfg.room_positions(room))
 
+    def _load_calibration_times(self) -> None:
+        try:
+            data = json.loads((self.data_dir / "calibration.json").read_text())
+            self._last_calibrated = data["rooms"]
+            self._last_auto_epoch = data["last_auto_epoch"]
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError) as exc:
+            log.warning("Could not load calibration times: %s", exc)
+
+    def _save_calibration_times(self) -> None:
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            path = self.data_dir / "calibration.json"
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"rooms": self._last_calibrated, "last_auto_epoch": self._last_auto_epoch}))
+            temporary.replace(path)
+        except OSError as exc:
+            log.warning("Could not save calibration times: %s", exc)
+
+    def set_away(self, away: bool) -> None:
+        with self.lock:
+            self.away = away
+            if not away:
+                self._empty_since = None
+                if self.calibration and self.calibration["automatic"]:
+                    self._cancel_calibration()
+
+    def _cancel_calibration(self) -> None:
+        for link in self.links.values():
+            link._calib = None
+        self.calibration = None
+        self._empty_since = None
+
     def start_calibration(self, duration_s: float = 30.0, room_id: str | None = None) -> None:
         """Calibrate the empty-room baseline for all rooms or one room."""
         with self.lock:
             macs = self._room_macs(room_id)
+            self._cancel_calibration()
             for (tx, rx), l in self.links.items():
                 if macs is None or (tx in macs and rx in macs):
                     l.start_calibration()
             # Start the timer on the next tick using its timestamp.
-            self.calibration = {"duration": duration_s, "until": None, "room": room_id}
+            self.calibration = {"duration": duration_s, "until": None, "room": room_id, "automatic": False}
             log.info("Calibration started (%.0f s, %s). Keep the room empty.",
                      duration_s, room_id or "all rooms")
 
     def _finish_calibration(self) -> None:
-        ok = sum(l.finish_calibration() for l in self.links.values() if l._calib is not None)
-        room = self.calibration["room"] if self.calibration else None
+        updated = {key for key, link in self.links.items() if link._calib is not None and link.finish_calibration()}
+        room = self.cfg.room(self.calibration["room"])
         self.calibration = None
         self._save_baselines()
+        timestamp = datetime.now(timezone.utc).isoformat()
         for rt in self.rooms.values():
-            if room is None or rt.room.id == self.cfg.room(room).id:
+            if room is None or rt.room.id == room.id:
                 rt.tracker.reset()
-        log.info("Calibration complete: %d links", ok)
+                positions = rt.positions
+                if any(a in positions and b in positions for a, b in updated):
+                    self._last_calibrated[rt.room.id] = timestamp
+        self._save_calibration_times()
+        log.info("Calibration complete: %d links", len(updated))
+
+    def _update_auto_calibration(self, now: float) -> None:
+        empty = self.away and self.rooms and all(
+            not rt.presence and any(self.links[key].baseline is not None for key in rt.keys)
+            for rt in self.rooms.values()
+        )
+        if self.calibration:
+            if self.calibration["automatic"]:
+                if not empty:
+                    self._cancel_calibration()
+                    log.info("Automatic calibration canceled because the house is no longer confirmed empty")
+                elif now >= self.calibration["until"]:
+                    self._finish_calibration()
+            return
+        if not empty:
+            self._empty_since = None
+            return
+        if self._empty_since is None:
+            self._empty_since = now
+        cfg = self.cfg.calibration
+        interval = cfg.auto_interval_h * 3600
+        if self._last_auto_tick is not None:
+            cooling_down = now - self._last_auto_tick < interval
+        else:
+            cooling_down = self._last_auto_epoch is not None and time.time() - self._last_auto_epoch < interval
+        if cooling_down or now - self._empty_since < cfg.auto_after_s:
+            return
+        for key in {key for rt in self.rooms.values() for key in rt.keys}:
+            self.links[key].start_calibration()
+        self.calibration = {"duration": 30.0, "until": now + 30.0, "room": None, "automatic": True}
+        self._last_auto_tick, self._last_auto_epoch = now, time.time()
+        self._save_calibration_times()
+        log.info("Automatic calibration started")
 
     def start_recording(self, label: str, duration_s: float = 15.0, room_id: str | None = None) -> None:
         if label not in POSTURES:
@@ -934,7 +1017,7 @@ class Engine:
             if timer and timer["until"] is None:
                 timer["until"] = now + timer["duration"]
 
-        feats: dict[tuple, LinkFeatures] = {}
+        automatic = self.calibration is not None and self.calibration["automatic"]
         scores: dict[tuple, LinkScore] = {}
         for key, link in self.links.items():
             if now - link.last_t > det.link_timeout_s:
@@ -942,20 +1025,23 @@ class Engine:
             f = link.features(now, det.window_s)
             if f is None:
                 continue
-            feats[key] = f
             if link._calib is not None:
                 link.collect_calibration(f)
-                continue
+                if not automatic:
+                    continue
             sc = link.score(f)
             scores[key] = sc
-            link.update_auto_baseline(f, sc, det.tick_hz, det.baseline_adapt_s)
+            if not automatic:
+                link.update_auto_baseline(f, sc, det.tick_hz, det.baseline_adapt_s)
 
-        calibrating = self.calibration is not None
+        calibrating = self.calibration is not None and not automatic
         if calibrating and now >= self.calibration["until"]:
             self._finish_calibration()
 
         for rt in self.rooms.values():
             rt.process(now, scores, self.posture, calibrating, self.links)
+        if not calibrating:
+            self._update_auto_calibration(now)
 
         if not calibrating:
             for rt in self.rooms.values():
@@ -1006,6 +1092,7 @@ class Engine:
         rooms = [rt.state(now, self.sim_truth.get(rt.room.id)) for rt in self.rooms.values()]
         for r, rt in zip(rooms, self.rooms.values()):
             r.update(self._radar_state(rt))
+            r["last_calibration"] = self._last_calibrated.get(r["id"])
 
         floors = []
         for f in self.cfg.floors:
@@ -1025,6 +1112,7 @@ class Engine:
                 "tx": tx, "rx": rx, "tx_name": names.get(tx, tx), "rx_name": names.get(rx, rx),
                 "rooms": link_rooms, "online": now - l.last_t <= self.det.link_timeout_s,
                 "rate": round(l.rate_hz, 1), "subcarriers": l.n_sub,
+                "rssi": round(l.samples[-1][2], 1) if l.samples else None,
                 "calibrated": bool(l.baseline and l.baseline.calibrated),
                 "baseline": l.baseline is not None,
                 "motion": round(sc.motion, 2) if sc else None,
@@ -1052,6 +1140,7 @@ class Engine:
             "links": links,
             "calibration": {
                 "active": cal is not None, "room": cal["room"] if cal else None,
+                "automatic": cal["automatic"] if cal else False, "away": self.away,
                 "remaining": remaining(cal),
                 "calibrated_links": sum(1 for l in self.links.values() if l.baseline and l.baseline.calibrated),
                 "total_links": len(self.links),
