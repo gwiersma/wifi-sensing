@@ -224,6 +224,13 @@ calibration at most once per `calibration.auto_interval_h` hours (default 24).
 It discards the new samples if presence returns or a room loses coverage.
 Each room device reports its last successful calibration time.
 
+Without an away signal, each room also recalibrates itself: after
+`calibration.room_auto_after_s` seconds (default 1800) with no presence, no
+tracked person, no breathing and no motion on any of its links, the room takes
+its last ~30 s of quiet measurements as the new baseline, at most once per
+`calibration.room_auto_interval_h` hours (default 6). Sensing never pauses for
+this. Set `room_auto_after_s: 0` to turn it off.
+
 ```yaml
 alias: Report household away state to WiFi Sensing
 triggers:

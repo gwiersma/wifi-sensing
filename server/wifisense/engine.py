@@ -194,6 +194,7 @@ class RoomRuntime:
         self.body_memory = BodyMemory()
         self.occupancy = OccupancyEstimator()
         self.occupancy_features: list[float] | None = None
+        self.quiet_since: float | None = None   # completely quiet room (see room auto-calibration)
         self._floor_cells = None
         self._fall_reset_at = float("-inf")
         self._last_tick = 0.0
@@ -288,6 +289,9 @@ class RoomRuntime:
             self.count = max(self.count, 2)
         self.class_counts = {c: sum(1 for t in self.tracks if t.body_class == c) for c in ("adult", "child", "pet")}
         self.motion_level = float(np.mean([scores[k].motion for k in self.keys])) if self.keys else 0.0
+        quiet = (not calibrating and not self.presence and not self.tracks and self.breathing_bpm is None
+                 and bool(self.keys) and all(scores[k].motion == 0.0 for k in self.keys))
+        self.quiet_since = (self.quiet_since if self.quiet_since is not None else now) if quiet else None
 
     def sparse(self) -> bool:
         """Rooms with at most two nodes: too few for tomography to separate people."""
@@ -668,6 +672,7 @@ class Engine:
         self.away = False
         self._empty_since: float | None = None
         self._last_calibrated: dict[str, str] = {}
+        self._room_auto_at: dict[str, float] = {}
         self._last_auto_tick: float | None = None
         self._last_auto_epoch: float | None = None
         self.recording: dict | None = None
@@ -1141,6 +1146,32 @@ class Engine:
         self._save_calibration_times()
         log.info("Calibration complete: %d links", len(updated))
 
+    def _update_room_auto_calibration(self, now: float) -> None:
+        """Recalibrate a room that has been completely quiet for a long time.
+
+        Automatic calibration of the whole house needs Home Assistant's "away"
+        state, which many homes don't set; a stale baseline then lingers all day.
+        The measurement never pauses: the new baseline is the last ~30 s of
+        motion-free features, so someone walking in is seen as usual."""
+        cfg = self.cfg.calibration
+        if cfg.room_auto_after_s <= 0:
+            return
+        for rt in self.rooms.values():
+            if rt.uses_floor() or rt.quiet_since is None or now - rt.quiet_since < cfg.room_auto_after_s:
+                continue
+            last = self._room_auto_at.get(rt.room.id)
+            if last is not None and now - last < cfg.room_auto_interval_h * 3600:
+                continue
+            self._room_auto_at[rt.room.id] = now
+            updated = [k for k in rt.keys if k in self.links and self.links[k].rebaseline_from_quiet()]
+            if not updated:
+                continue
+            self._save_baselines()
+            self._last_calibrated[rt.room.id] = datetime.now(timezone.utc).isoformat()
+            self._save_calibration_times()
+            log.info("Room %s recalibrated automatically after %d min of quiet (%d links)",
+                     rt.room.name, (now - rt.quiet_since) / 60, len(updated))
+
     def _drift_hold_keys(self) -> set:
         """Links that must not follow drift: rooms (or floors) where someone may be
         still, i.e. breathing was found or someone is in bed (previous tick)."""
@@ -1226,6 +1257,7 @@ class Engine:
                     continue
             sc = link.score(f)
             scores[key] = sc
+            link.note_quiet(f, sc)
             if not automatic:
                 link.update_auto_baseline(f, sc, det.tick_hz, det.baseline_adapt_s,
                                           now, det.drift_after_s, key not in hold)
@@ -1249,6 +1281,7 @@ class Engine:
                     rt.presence, rt.count = True, max(rt.count, 1)
         if not calibrating:
             self._update_auto_calibration(now)
+            self._update_room_auto_calibration(now)
 
         if not calibrating:
             for rt in self.rooms.values():
