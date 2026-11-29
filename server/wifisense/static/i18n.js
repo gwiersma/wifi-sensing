@@ -178,6 +178,14 @@ const I18n = (() => {
     "warning.outside": { en: "Node {name} is outside the room ({x}, {y}). Move it into the room.", nl: "Node {name} staat buiten de ruimte ({x}, {y}). Verplaats de node naar de ruimte." },
     "warning.excluded": { en: "Node {name} is near a shared wall or in a private zone. Move it to an interior wall.", nl: "Node {name} staat bij een gedeelde muur of in een privézone. Verplaats de node naar een binnenmuur." },
     "warning.twoNodes": { en: "Two nodes: presence and an empty / one / several people estimate only; positions and an exact count need 3 or more nodes.", nl: "Twee nodes: alleen aanwezigheid en een schatting leeg / één / meerdere personen; posities en een exact aantal vragen 3 of meer nodes." },
+    "warning.linkWeak": { en: "Link {tx} → {rx} is weak ({rssi} dBm): turn the boards so their antennas are parallel, keep them away from metal, or move them closer.", nl: "Link {tx} → {rx} is zwak ({rssi} dBm): draai de borden zodat de antennes parallel staan, houd ze uit de buurt van metaal of zet ze dichter bij elkaar." },
+    "warning.linkSlow": { en: "Link {tx} → {rx} is slow ({rate} Hz): check the signal and that both boards are powered and in range.", nl: "Link {tx} → {rx} is traag ({rate} Hz): controleer het signaal en of beide borden stroom hebben en binnen bereik zijn." },
+    "warning.nodeOffline": { en: "Node {node} is offline: check its power and WiFi.", nl: "Node {node} is offline: controleer de stroom en de wifi." },
+    "health.ok": { en: "ok", nl: "ok" },
+    "health.weak_signal": { en: "weak signal", nl: "zwak signaal" },
+    "health.low_rate": { en: "low rate", nl: "lage snelheid" },
+    "health.offline": { en: "offline", nl: "offline" },
+    "health": { en: "Status", nl: "Status" },
     "warning.fewNodes": { en: "With fewer than 3 nodes, position and people counts are unreliable.", nl: "Met minder dan 3 nodes zijn positie en personentelling onbetrouwbaar." },
     "emptyFloor": { en: "This floor is empty. Open Layout to draw a room.", nl: "Deze verdieping is leeg. Open Indeling om een ruimte te tekenen." },
     "floorName": { en: "Floor name", nl: "Naam verdieping" },
@@ -410,6 +418,13 @@ const I18n = (() => {
     if (excluded) return t("warning.excluded", { name: excluded[1] });
     if (warning === "Minder dan 3 nodes: positie en aantal personen zijn dan onbetrouwbaar.") return t("warning.fewNodes");
     if (warning === "Twee nodes: alleen aanwezigheid en een schatting leeg / één / meerdere personen; posities en een exact aantal vragen 3 of meer nodes.") return t("warning.twoNodes");
+    // Health warnings come from the server in en or nl; match both.
+    let m = /^Link (.+) → (.+) (?:is weak|is zwak) \((-?\d+) dBm\)/.exec(warning);
+    if (m) return t("warning.linkWeak", { tx: m[1], rx: m[2], rssi: m[3] });
+    m = /^Link (.+) → (.+) (?:is slow|is traag) \((\d+) Hz\)/.exec(warning);
+    if (m) return t("warning.linkSlow", { tx: m[1], rx: m[2], rate: m[3] });
+    m = /^Node (.+) (?:is offline)/.exec(warning);
+    if (m) return t("warning.nodeOffline", { node: m[1] });
     return warning;
   }
 
