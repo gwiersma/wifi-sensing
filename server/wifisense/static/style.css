@@ -66,6 +66,8 @@ button, select, input { font: inherit; color: inherit; }
   background: var(--bg); border: 1px solid var(--line); font-size: 13px; max-width: 100%; overflow-wrap: anywhere;
 }
 .pill.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pill.maybe { border-color: var(--accent); border-style: dashed; color: var(--accent); }
+.unconfirmed { opacity: .45; }
 .conn { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
 .conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
 .conn.ok .dot { background: var(--ok); }
