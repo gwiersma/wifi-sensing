@@ -256,6 +256,45 @@ manufacturer `wifisense`). Requires Home Assistant 2024.10 or newer.
 | **Possible fall notification** | Sends an actionable notification to a phone with the Companion app when a room's *Possible fall* turns on. *OK, reset* presses the room's *Reset fall alarm* button; *Send help*, or no answer within the timeout (default 5 min), runs your escalation actions. Needs `detection.fall_detection: true`. | [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fgwiersma%2Fwifi-sensing%2Fmain%2Fhomeassistant%2Fblueprints%2Ffall_notification.yaml) |
 | **Node offline alert** | Runs your notification action when a selected node stays offline for five minutes by default. Choose a different delay if needed. A node that comes back online before the delay expires cancels the alert. | [Import blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fgwiersma%2Fwifi-sensing%2Fmain%2Fhomeassistant%2Fblueprints%2Fnode_offline_alert.yaml) |
 
+## Kubernetes (Helm)
+
+Install from the repository root with Helm 3 on a Kubernetes cluster such as k3s.
+
+```bash
+helm upgrade --install wifisense ./charts/wifisense \
+  --namespace wifisense --create-namespace
+```
+
+ESP32 nodes sending UDP broadcasts on port 5566 need `hostNetwork: true`, the
+default. The Kubernetes node running the pod must be on the ESP32s' LAN. Open
+`http://<pod-node-ip>:8080` for the dashboard. For unicast, set
+`hostNetwork: false` and `service.type: LoadBalancer` or `NodePort`. Point the
+ESP32s at the LoadBalancer IP on UDP 5566 or a node IP on the Service's UDP
+NodePort. The Service also exposes HTTP on TCP 8080 or its HTTP NodePort.
+
+Use `-f values.yaml` with your own overrides. Put server settings under
+`config`, or set `existingConfigMap` to a ConfigMap with a `config.yaml` key.
+Set `persistence.size` for the `/data` volume, or set
+`persistence.existingClaim` to reuse a PVC. Keep MQTT credentials, OIDC and
+session secrets, and API and OTA tokens in `secrets` or an `existingSecret`.
+Secret keys are environment variable names. Use `WIFISENSE_API_TOKENS` for a
+JSON array of API token objects with `name`, `token`, and `role`. Create
+existing resources in the release namespace and restart the Deployment after
+updating an existing ConfigMap or Secret. See all settings and Secret keys in
+the [chart values](charts/wifisense/values.yaml).
+
+For Ingress, set `ingress.enabled`, `ingress.className` (for example, `nginx`
+or `traefik`), and `ingress.host`. The root path forwards the dashboard and its
+`/ws` WebSocket. Set controller-specific options through
+`ingress.annotations` and configure TLS with `ingress.tls`. For OIDC behind
+Ingress, set `auth.public_base_url` to the public URL and
+`auth.trust_proxy: true` in the app configuration.
+
+For a Linux WiFi adapter in monitor mode, enable `monitor.enabled`, keep
+`hostNetwork: true`, and use `nodeSelector` to place the pod on the node with
+the adapter. Set the interface under `config.sources.monitor.interface`. The
+pod runs as root with `NET_ADMIN` and `NET_RAW` in this mode.
+
 ## Authentication (OIDC)
 
 > [!WARNING]
