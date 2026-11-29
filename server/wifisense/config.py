@@ -278,6 +278,9 @@ class Detection(BaseModel):
     low_link_max_height: float = 0.75  # link height at the person below this = "low" band
     high_link_min_height: float = 1.35 # link height at the person above this = "high" band
     baseline_adapt_s: float = 900.0   # Slow adjustment of the empty-room baseline
+    # A link without any motion for this long follows slow static drift (doors, furniture,
+    # temperature, router power) even when its static score is high. 0 disables.
+    drift_after_s: float = 1200.0
     knn_k: int = 5
     fall_detection: bool = False           # experimental: see README before enabling
     fall_confirm_s: float = 30.0           # still lying this long after a sudden drop = possible fall
