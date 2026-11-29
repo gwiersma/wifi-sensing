@@ -1,5 +1,5 @@
 name: WiFi Sensing
-version: "0.1.0"
+version: "0.1.1"
 slug: wifisense
 description: Presence and posture estimates from ESP32 Wi-Fi CSI nodes
 url: https://github.com/gwiersma/wifi-sensing
