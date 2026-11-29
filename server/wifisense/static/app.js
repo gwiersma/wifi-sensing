@@ -533,7 +533,7 @@ function renderRoomCard() {
     <div class="meta empty">${th("roomStats", {
       floor: r.floor, width: fmt(r.width), depth: fmt(r.depth), nodes: r.nodes.length, links: r.links.length,
     })}</div>
-    ${(r.warnings ?? []).map((warning) => `<p class="node-warning">${esc(I18n.roomWarning(warning))}</p>`).join("")}
+    ${[...(r.warnings ?? []), ...(ui.state?.floors?.find((f) => f.name === r.floor)?.warnings ?? [])].map((warning) => `<p class="node-warning">${esc(I18n.roomWarning(warning))}</p>`).join("")}
     <div class="stats">
       <div class="stat"><b>${esc(r.count)}</b><span>${th("people")}</span></div>
       <div class="stat"><b>${fmt(r.motion_level)}</b><span>${th("motion")}</span></div>
@@ -743,6 +743,12 @@ function nodeEditorRow(n, i) {
   </div>`;
 }
 
+function nodeMeta(meta) {
+  if (!meta || (!meta.channel && !meta.ap)) return "";
+  const parts = [meta.channel ? t("nodeChannel", { channel: meta.channel }) : "", meta.ap ? t("nodeAp", { ap: meta.ap }) : ""];
+  return `<div class="meta mono">${parts.filter(Boolean).map(esc).join(" · ")}</div>`;
+}
+
 function renderNodes(st) {
   const r = selectedRoom();
   const el = $("#nodes");
@@ -758,7 +764,7 @@ function renderNodes(st) {
   } else {
     renderMarkup(el, r.nodes.length ? r.nodes.map((n) => `
       <div class="n-row"><i class="node ${nodeClass(n.z)}" style="width:10px;height:10px;border-radius:50%;display:block"></i>
-        <div>${esc(n.id)} <code>${esc(n.mac)}</code></div>
+        <div>${esc(n.id)} <code>${esc(n.mac)}</code>${nodeMeta(st.nodes_meta?.[n.mac])}</div>
         <span style="color:${online[n.mac] ? "var(--ok)" : "var(--bad)"}">${th(online[n.mac] ? "online" : "offline")}</span></div>`).join("")
       : `<p class="empty">${th(st.floors.find((f) => f.name === r.floor)?.floor_mode ? "roomUsesFloorNodes" : "noNodes")}</p>`);
   }
