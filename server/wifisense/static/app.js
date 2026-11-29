@@ -17,6 +17,8 @@ const ui = {
   drag: null,
   heatCache: new Map(),
   sheet: null,          // room ID whose bottom sheet is open
+  fallSeen: new Map(),  // "room:event" → when this browser first saw the fall
+  resettingFall: new Set(),
 };
 
 const $ = (s) => document.querySelector(s);
@@ -108,6 +110,7 @@ function render() {
     ui.editNodes = [];
   }
   renderHouse(st);
+  renderFallAlerts(st);
   renderFloors(st);
   renderFloorEditor();
   refreshActivity();
@@ -220,10 +223,15 @@ function sharedWallLines(room) {
     `<path class="shared-wall" d="${edges[wall]}"/>`).join("");
 }
 
+function zoneFlagIcon(z) {
+  const icon = z.bed ? "bed" : z.allow_lying ? "living" : null;
+  return icon ? `<use class="zone-icon" href="#icon-${icon}" y="1" width="13" height="13"/>` : "";
+}
+
 function planZones(room, editable) {
-  const zones = room.zones.map((z, i) => ({
+  const zones = roomZones(room, "zones").map((z, i) => ({
     z, i, field: "zones", label: `<g class="zone-name" transform="translate(${z.x * S + 6} ${z.y * S + 6})">
-      <text class="label-scale" dy="1em">${esc(z.name)}${z.count ? ` · ${esc(z.count)}` : ""}</text></g>`,
+      <g class="label-scale">${zoneFlagIcon(z)}<text x="${z.bed || z.allow_lying ? 16 : 0}" dy="1em">${esc(z.name)}${z.count ? ` · ${esc(z.count)}` : ""}</text></g></g>`,
   }));
   if (editable) {
     for (const [i, z] of roomZones(room, "exclude_zones").entries()) {
@@ -339,6 +347,12 @@ function roomLabel(r, boxes) {
   </g></g>`;
 }
 
+function fallMarker(room, x, y) {
+  return `<g class="fall-marker" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><g class="label-scale">
+    <circle class="fall-pulse" r="14"/><circle class="fall-dot" r="11"/><text dy=".36em">!</text>
+    <title>${th("fallAlertTitle", { room: room.name })}</title></g></g>`;
+}
+
 function nodeMarks(nodes, editing, online, labels) {
   return nodes.map((n) => {
     const off = !editing && online[n.mac] === false;
@@ -368,6 +382,7 @@ function renderPlan(st) {
   const origins = new Map();
   const walls = [];
   const heat = new Map();
+  let alerts = "";
   let minY = Infinity, maxX = -Infinity, maxY = -Infinity, floors = "", out = "", foreground = "";
 
   for (const b of blocks) {
@@ -377,6 +392,7 @@ function renderPlan(st) {
       const r = previewRoom(base);
       const y = r.oy + b.oy;
       origins.set(r.id, { x: r.ox, y });
+      if (r.possible_fall && r.fall) alerts += fallMarker(r, (r.ox + r.fall.x) * S, (y + r.fall.y) * S);
       const ox = r.ox * S, oy = y * S;
       minY = Math.min(minY, y);
       maxX = Math.max(maxX, r.ox + r.width);
@@ -464,6 +480,7 @@ function renderPlan(st) {
       width: (bounds.maxX - bounds.minX + 2 * sidePad) * S, height: (bounds.maxY - bounds.minY + topPad + bottomPad) * S,
     } : selectedFloor() ? { x: -50, y: -50, width: 700, height: 500 } : { x: 0, y: 0, width: 100, height: 100 });
   }
+  renderMarkup($("#plan-alerts"), alerts);
   renderMarkup($("#plan-rooms"), `<g class="room-floors">${floors}</g>
     <path class="walls" d="${mergeWalls(walls)}"/>${out}${foreground}`);
   for (const el of $("#plan-rooms").querySelectorAll("[data-heat]")) {
@@ -502,7 +519,9 @@ function renderRoomCard() {
       <div class="stat stat-breathing" ${breathingTitle(r)}><b>${lungs}${esc(bpm(r.breathing_bpm))}</b><span>${th("breathing")}</span></div>
     </div>
     ${hasBreathing(r) ? `<p class="hint breathing-hint">${th("breathingHint")}</p>` : ""}
-    <div class="persons">${persons}</div>`);
+    ${r.possible_fall ? `<div class="fall-inline" role="status"><b>${th("possibleFall")}</b>${resetFallButton(r)}</div>` : ""}
+    <div class="persons">${persons}</div>
+    ${sleepCards(r)}`);
 }
 
 // ---------------------------------------------------------------- breathing
@@ -522,7 +541,101 @@ function breathingBadge(person) {
 const clockTime = (epoch) => new Date(epoch * 1000).toLocaleTimeString(I18n.locale(), { hour: "2-digit", minute: "2-digit" });
 
 function bedZones(room) {
-  return room.zones.filter((z) => z.bed || z.sleep);
+  return roomZones(room, "zones").filter((z) => z.bed || z.sleep);
+}
+
+// Restlessness may come as 0..1 or as a percentage.
+const restlessPercent = (v) => clamp(v > 1 ? v : v * 100, 0, 100);
+
+function sleepCards(room) {
+  const beds = bedZones(room);
+  if (!beds.length) return "";
+  return `<section class="sleep" aria-labelledby="sleep-title">
+    <h3 id="sleep-title"><span><svg class="zone-flag-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-bed"/></svg> ${th("sleep")}</span></h3>
+    ${beds.map((z) => {
+      const s = z.sleep;
+      if (!s) return `<div class="bed"><b>${esc(z.name)}</b><p class="empty">${th("sleepUnknown")}</p></div>`;
+      const since = s.in_bed && s.in_bed_since ? ` <span class="empty">${th("sinceTime", { time: clockTime(s.in_bed_since) })}</span>` : "";
+      const restless = s.restlessness == null ? null : restlessPercent(s.restlessness);
+      return `<div class="bed">
+        <div class="bed-head"><b>${esc(z.name)}</b><span class="pill ${s.in_bed ? "on" : ""}">${th(s.in_bed ? "inBed" : "notInBed")}</span>${since}</div>
+        <dl class="bed-stats">
+          <div><dt>${th("restlessness")}</dt><dd>${restless == null ? "–" : `<span class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(restless)}" aria-label="${th("restlessness")}"><i style="width:${restless}%"></i></span>`}</dd></div>
+          <div><dt>${th("breathing")}</dt><dd>${lungs}${esc(bpm(s.breathing_bpm))}</dd></div>
+          <div><dt>${th("outOfBedTonight")}</dt><dd>${s.out_of_bed_count == null ? "–" : t("timesCount", { count: s.out_of_bed_count })}</dd></div>
+        </dl>
+      </div>`;
+    }).join("")}
+    <p class="hint">${th("sleepHint")}</p>
+  </section>`;
+}
+
+// ------------------------------------------------------------------- falls
+function fallKey(room) {
+  return `${room.id}:${room.fall?.event_id ?? "?"}`;
+}
+
+// The fall event has no timestamp; remember when this browser first saw it.
+function fallTime(room) {
+  const key = fallKey(room);
+  if (!ui.fallSeen.has(key)) ui.fallSeen.set(key, Date.now() / 1000);
+  return ui.fallSeen.get(key);
+}
+
+function resetFallButton(room) {
+  const busy = ui.resettingFall.has(room.id);
+  return `<button type="button" class="small" data-reset-fall="${esc(room.id)}" ${busy ? "disabled" : ""}>${th(busy ? "resettingFall" : "resetFall")}</button>`;
+}
+
+function renderFallAlerts(st) {
+  const rooms = st.rooms.filter((r) => r.possible_fall);
+  const el = $("#fall-alerts");
+  el.hidden = !rooms.length;
+  renderMarkup(el, rooms.map((r) => {
+    const who = r.persons.find((p) => p.id === r.fall?.person);
+    return `<div class="fall-alert">
+      <svg class="fall-alert-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20zM12 10v4M12 17h.01"/></svg>
+      <div class="fall-alert-text">
+        <b>${th("fallAlertTitle", { room: r.name })}</b>
+        <span>${th("fallAlertTime", { time: clockTime(fallTime(r)) })}${who ? ` · ${esc(personLabel(who))}` : ""}</span>
+      </div>
+      <button type="button" class="small ghost" data-show-fall="${esc(r.id)}">${th("showOnMap")}</button>
+      ${resetFallButton(r)}
+    </div>`;
+  }).join("") + (rooms.length ? `<p class="fall-alert-hint">${th("fallHint")}</p>` : ""));
+}
+
+async function resetFall(id) {
+  if (ui.resettingFall.has(id)) return;
+  ui.resettingFall.add(id);
+  render();
+  try {
+    await api("POST", `/api/rooms/${encodeURIComponent(id)}/reset-fall`);
+  } catch (err) {
+    alertErr(err);
+  } finally {
+    ui.resettingFall.delete(id);
+    render();
+  }
+}
+
+function showFall(id) {
+  const room = ui.state.rooms.find((r) => r.id === id);
+  const floor = ui.state.floors.find((f) => f.name === room?.floor);
+  if (!room || !floor || ui.editing || roomEd.active) return;
+  if (ui.floor !== floor.id) {
+    ui.floor = floor.id;
+    setPref("floor", floor.id);
+  }
+  selectEditRoom(id);
+  ui.sheet = null;
+  render();
+  // Centre the view on the marker, about 6 m wide.
+  if (room.fall) {
+    const width = 600, height = width * mapView.height / mapView.width;
+    setCamera((room.plan_x + room.fall.x) * S - width / 2, (room.plan_y + room.fall.y) * S - height / 2, width);
+  }
+  plan.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
 function sleepSummary(zone) {
@@ -554,6 +667,7 @@ function renderSheet() {
       <span><b>${esc(personLabel(p))}</b> ${esc(personDetail(p))}${breathingBadge(p)}</span>
     </li>`).join("");
   const beds = bedZones(r).map((z) => `<li><b>${esc(z.name)}</b> ${sleepSummary(z)}</li>`).join("");
+  const fall = r.possible_fall ? `<div class="fall-inline" role="status"><b>${th("possibleFall")}</b>${resetFallButton(r)}</div>` : "";
   renderMarkup(el, `
     <div class="sheet-grip" aria-hidden="true"></div>
     <div class="sheet-head">
@@ -568,9 +682,10 @@ function renderSheet() {
       ${r.heart_rate_bpm != null ? `<div><dt>${th("heartRate")}</dt><dd>${esc(t("perMinute", { value: Math.round(r.heart_rate_bpm) }))}</dd></div>` : ""}
       <div><dt>${th("fallStatus")}</dt><dd>${fallStatus(r)}</dd></div>
     </dl>
+    ${fall}
     ${persons ? `<ul class="sheet-persons">${persons}</ul>` : `<p class="empty">${th(r.presence ? "positionUncertain" : "nobodyDetected")}</p>`}
     ${beds ? `<h3>${th("sleep")}</h3><ul class="sheet-beds">${beds}</ul>` : ""}
-    <p class="hint">${th(hasBreathing(r) ? "breathingHint" : "estimateHint")}</p>`);
+    <p class="hint">${th(r.possible_fall ? "fallHint" : hasBreathing(r) ? "breathingHint" : "estimateHint")}</p>`);
 }
 
 function closeSheet() {
@@ -881,6 +996,12 @@ $(".side").addEventListener("input", (e) => {
 });
 $("#links").closest("details").addEventListener("toggle", () => renderLinks(ui.state));
 $("#room-sheet").addEventListener("click", (e) => { if (e.target.closest("#sheet-close")) closeSheet(); });
+document.addEventListener("click", (e) => {
+  const reset = e.target.closest("[data-reset-fall]");
+  if (reset && !reset.disabled) void resetFall(reset.dataset.resetFall);
+  const show = e.target.closest("[data-show-fall]");
+  if (show) showFall(show.dataset.showFall);
+});
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
 mapView.onChange = () => { if (mapView.gridVisible) renderMeterGrid(true); };
 

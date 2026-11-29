@@ -242,6 +242,56 @@ button, select, input { font: inherit; color: inherit; }
 .truth { fill: none; stroke: var(--truth); stroke-width: 2; stroke-dasharray: 4 4; }
 .truth-label { font-size: 11px; fill: var(--truth); }
 
+/* falls */
+.fall-alerts { padding: 10px 20px 0; display: grid; gap: 6px; }
+.fall-alerts[hidden] { display: none; }
+.fall-alert {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px;
+  background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border: 2px solid var(--bad);
+}
+.fall-alert-icon { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--bad); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.fall-alert-text { display: grid; flex: 1 1 160px; min-width: 0; }
+.fall-alert-text span { font-size: 13px; color: var(--muted); }
+.fall-alert button { min-height: 32px; }
+.fall-alert button:not(.ghost) { background: var(--bad); border-color: var(--bad); }
+.fall-alert button.ghost { color: var(--ink); border-color: var(--line); }
+.fall-alert-hint { margin: 0; font-size: 12px; color: var(--muted); }
+.fall-inline {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; padding: 6px 10px;
+  border-radius: 8px; border-left: 3px solid var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--panel)); color: var(--bad);
+}
+.fall-inline button { background: var(--bad); border-color: var(--bad); }
+#plan-alerts { pointer-events: none; }
+.fall-dot { fill: var(--bad); stroke: var(--panel); stroke-width: 2.5; }
+.fall-marker text { fill: #fff; font-size: 15px; font-weight: 800; text-anchor: middle; }
+.fall-pulse { fill: var(--bad); opacity: .35; transform-box: fill-box; transform-origin: center; animation: fall-pulse 1.4s ease-out infinite; }
+@keyframes fall-pulse { from { transform: scale(1); opacity: .45; } to { transform: scale(2.6); opacity: 0; } }
+/* A candidate is not an alarm: a soft outline in the person's own colour. */
+.skeleton-ring { display: none; fill: none; stroke: currentColor; stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
+.fall-candidate .skeleton-ring { display: inline; animation: ring-pulse 1.6s ease-in-out infinite; }
+.fall-confirmed .skeleton-ring { display: inline; stroke: var(--bad); stroke-width: 3px; }
+@keyframes ring-pulse { 0%, 100% { opacity: .15; } 50% { opacity: .75; } }
+@media (prefers-reduced-motion: reduce) {
+  .fall-pulse { animation: none; opacity: .3; transform: scale(1.6); }
+  .fall-candidate .skeleton-ring { animation: none; opacity: .5; }
+}
+.zone-icon { fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.zone-flag-icon { width: 16px; height: 16px; flex: none; vertical-align: -3px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.room-form label.check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.room-form label.check input { width: auto; margin: 0; accent-color: var(--accent); }
+
+/* sleep */
+.sleep { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+.bed { background: var(--bg); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; }
+.bed-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bed-head .empty { font-size: 12px; }
+.bed-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0 0; }
+.bed-stats dt { font-size: 11px; color: var(--muted); }
+.bed-stats dd { margin: 0; font-weight: 650; font-size: 13px; }
+.meter { display: block; height: 6px; margin-top: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--warn); }
+.sleep .hint { font-size: 12px; margin: 4px 0 0; }
+
 /* bottom sheet */
 .room-sheet {
   position: absolute; left: 10px; bottom: 10px; width: min(440px, calc(100% - 70px)); max-height: 70%; overflow: auto; z-index: 2;
@@ -365,7 +415,7 @@ th { color: var(--muted); font-weight: 500; }
   }
 }
 @media (max-width: 480px) {
-  .top, .floors, .floor-controls, .layout { padding-left: 10px; padding-right: 10px; }
+  .top, .floors, .floor-controls, .layout, .fall-alerts { padding-left: 10px; padding-right: 10px; }
   .house { flex: 1 0 100%; order: 1; }
   .card { padding: 12px; }
   .conf { width: 36px; }
