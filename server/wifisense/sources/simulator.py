@@ -34,6 +34,10 @@ BODY = {"walking": (0.0, 1.8, 1.0), "standing": (0.0, 1.8, 0.25),
         "falling": (0.0, 1.0, 3.0), "fallen": (0.0, 0.4, 0.06)}
 # what the detector is expected to call each simulated state
 TRUTH_POSTURE = {"falling": "lying", "fallen": "lying"}
+# body kinds: height scale of the BODY ranges, and cross-section (how much of a
+# link's Fresnel zone the body fills) relative to an adult
+KIND_HEIGHT = {"adult": 1.0, "child": 0.68}       # child ~1.2 m standing
+KIND_SIZE = {"adult": 1.0, "child": 0.7, "pet": 0.3}
 
 NODE_LAYOUT = [
     # Alternate low nodes at outlet height and high nodes at shelf or cabinet height.
@@ -85,9 +89,18 @@ class SimPerson:
     present: bool = True
     phase: np.ndarray = field(default_factory=lambda: np.zeros(N_SUB))
     breathing_bpm: float = 15.0   # breathing rate while not walking
+    kind: str = "adult"           # adult | child | pet
+    pet_height: float = 0.35
     next_posture: str | None = None   # posture after a transition (e.g. sitting -> lying)
     transition_until: float = 0.0
     fall_time: float | None = None
+
+    def body_range(self) -> tuple[float, float]:
+        if self.kind == "pet":
+            return 0.0, self.pet_height
+        lo, hi, _ = BODY[self.posture]
+        k = KIND_HEIGHT[self.kind]
+        return lo * k, hi * k
 
     @property
     def truth_posture(self) -> str:
@@ -113,8 +126,11 @@ class SimPerson:
             dx, dy = tx - self.x, ty - self.y
             dist = np.hypot(dx, dy)
             if dist < 0.1:
-                if r.random() < 0.12:     # Leave the room.
+                if r.random() < (0.03 if self.kind == "pet" else 0.12):     # Leave the room.
                     self.present, self.until = False, now + r.uniform(10, 30)
+                    return
+                if self.kind == "pet":       # pets rest, or wander off again quickly
+                    self.posture, self.until, self.target = "standing", now + r.uniform(3, 15), None
                     return
                 self.posture = r.choice(["standing", "sitting", "sitting", "lying"])
                 self.until = now + r.uniform(15, 45)
@@ -124,7 +140,7 @@ class SimPerson:
                     self.transition_until = now + r.uniform(3, 6)
                 self.target = None
             else:
-                v = 0.8
+                v = 1.2 if self.kind == "pet" else 0.8
                 self.x += dx / dist * min(v * dt, dist)
                 self.y += dy / dist * min(v * dt, dist)
         elif now > self.until and self.next_posture is None:
@@ -200,10 +216,15 @@ class Simulator:
         self.rng = np.random.default_rng(seed)
         start = time.monotonic() if start is None else start
         self.persons: dict[str, list[SimPerson]] = {r.id: [] for r in cfg.rooms}
-        for i in range(cfg.sources.simulator.persons):
+        sc = cfg.sources.simulator
+        kinds = ["adult"] * sc.persons + ["child"] * sc.children + ["pet"] * sc.pets
+        for i in range(len(kinds)):
             room = cfg.rooms[i % len(cfg.rooms)]
-            p = SimPerson(i + 1, self.rng.uniform(1, room.width - 1), self.rng.uniform(1, room.depth - 1), self.rng)
-            p.breathing_bpm = float(self.rng.uniform(10, 20))
+            kind = kinds[i]
+            p = SimPerson(i + 1, self.rng.uniform(1, room.width - 1), self.rng.uniform(1, room.depth - 1), self.rng,
+                          kind=kind)
+            p.breathing_bpm = float(self.rng.uniform(*{"adult": (10, 20), "child": (18, 28), "pet": (20, 40)}[kind]))
+            p.pet_height = float(self.rng.uniform(0.25, 0.6))
             # Keep the room empty for the first ~30 s to establish the automatic baseline.
             p.present, p.until = False, start + 35 + 8 * len(self.persons[room.id])
             self.persons[room.id].append(p)
@@ -228,9 +249,13 @@ class Simulator:
         ax, ay, bx, by = a.x, a.y, b.x, b.y
         dist = max(np.hypot(bx - ax, by - ay), 0.1)
         excess = np.hypot(p.x - ax, p.y - ay) + np.hypot(p.x - bx, p.y - by) - dist
-        horiz = np.exp(-(excess / 0.25) ** 2)
-        lo, hi, _ = BODY[p.posture]
-        h = (a.z + b.z) / 2
+        size = KIND_SIZE[p.kind]
+        horiz = size * np.exp(-(excess / (0.25 * np.sqrt(size))) ** 2)
+        lo, hi = p.body_range()
+        # height of the link where it passes the person
+        abx, aby = bx - ax, by - ay
+        frac = min(1.0, max(0.0, ((p.x - ax) * abx + (p.y - ay) * aby) / max(abx * abx + aby * aby, 1e-9)))
+        h = a.z + frac * (b.z - a.z)
         vert = 1.0 if lo <= h <= hi else float(np.exp(-((h - hi if h > hi else lo - h) / 0.2) ** 2))
         return float(horiz * vert)
 
@@ -249,8 +274,9 @@ class Simulator:
             infl = bl + near
             if infl < 1e-3:
                 continue
-            act = BODY[p.posture][2]
+            act = BODY[p.posture][2] * (1.5 if p.kind == "pet" else 1.0)
             pattern = np.sin(k * 0.21 + p.x * 3.1 + p.y * 2.3 + (p.id * 1.7))
+            infl *= KIND_SIZE[p.kind] if bl < 1e-3 else 1.0
             amp *= 1 + 0.22 * infl * pattern + 0.35 * infl * act * np.sin(p.phase)
             if p.posture not in ("walking", "falling"):
                 # Chest motion (~5 mm) changes path lengths slightly; each subcarrier
@@ -306,7 +332,7 @@ class Simulator:
                         else:
                             self.datagram_sink(packet, now)
             self.truth(room.id, [{"id": p.id, "x": round(p.x, 2), "y": round(p.y, 2), "posture": p.truth_posture,
-                                  "fallen": p.fall_time is not None,
+                                  "fallen": p.fall_time is not None, "kind": p.kind,
                                   "breathing_bpm": None if p.posture in ("walking", "falling")
                                   else round(p.breathing_bpm, 1)}
                                  for p in persons if p.present])

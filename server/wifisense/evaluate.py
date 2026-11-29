@@ -246,6 +246,7 @@ def main() -> None:
     ap.add_argument("--duration", type=float, default=300)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--threshold", type=float, default=None, help="Override presence_threshold.")
+    ap.add_argument("--kinds", action="store_true", help="Evaluate adult/child/pet classification.")
     ap.add_argument("--falls", type=int, default=0, help="Also evaluate fall detection with N simulated falls.")
     ap.add_argument("--mode", choices=("raw", "features", "both"), default="raw")
     ap.add_argument("--feature-window-ms", type=int, default=500)
@@ -253,6 +254,13 @@ def main() -> None:
     if not 250 <= args.feature_window_ms <= 500:
         ap.error("--feature-window-ms must be between 250 and 500")
     det = {} if args.threshold is None else {"presence_threshold": args.threshold}
+    if args.kinds:
+        r = evaluate_kinds()
+        print("\n== body class (adult / child / pet)")
+        for kind in ("adult", "child", "pet"):
+            k = r[kind]
+            print(f"{kind:6s} correct when known {k['accuracy_when_known']:.0%}  unknown {k['unknown_share']:.0%}  {k['row']}")
+        print(f"pet alone counted as 'someone present': {r['pet_only_false_presence']:.0%} of ticks")
     modes = ("raw", "features") if args.mode == "both" else (args.mode,)
     for mode in modes:
         options = {"features": mode == "features", "feature_window_ms": args.feature_window_ms, **det}
@@ -267,3 +275,47 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def evaluate_kinds(seconds: float = 240.0, seeds=(1, 2, 3)) -> dict:
+    """Body-class accuracy (adult / child / pet) and pet-only false presence."""
+    import tempfile
+    confusion: collections.Counter = collections.Counter()
+    pet_only_ticks = pet_only_present = 0
+    for kind in ("adult", "child", "pet"):
+        for seed in seeds:
+            sc = {"enabled": True, "persons": int(kind == "adult"), "children": int(kind == "child"),
+                  "pets": int(kind == "pet")}
+            cfg = Config.model_validate({"data_dir": tempfile.mkdtemp(prefix="wifisense-eval-"),
+                                         "sources": {"simulator": sc},
+                                         "rooms": [{"name": "Kamer", "width": 5, "depth": 4}]})
+            prepare_config(cfg)
+            eng = Engine(cfg)
+            t = 1000.0
+            sim = Simulator(cfg, eng.ingest, lambda r, p: None, seed=seed, start=t)
+            p = sim.persons["kamer"][0]
+            t = _advance(cfg, eng, sim, t, 3)
+            eng.start_calibration(25)
+            t = _advance(cfg, eng, sim, t, 40)
+
+            def observe(now, st, p=p, kind=kind):
+                nonlocal pet_only_ticks, pet_only_present
+                if not p.present:
+                    return
+                room = st["rooms"][0]
+                if kind == "pet":
+                    pet_only_ticks += 1
+                    pet_only_present += bool(room["presence"])
+                near = [q for q in room["persons"] if np.hypot(q["x"] - p.x, q["y"] - p.y) < 1.2]
+                if near:
+                    confusion[(kind, near[0].get("body_class", "unknown"))] += 1
+            _advance(cfg, eng, sim, t, seconds, observe)
+    out = {}
+    for kind in ("adult", "child", "pet"):
+        row = {c: confusion[(kind, c)] for c in ("adult", "child", "pet", "unknown")}
+        n = sum(row.values())
+        known = n - row["unknown"]
+        out[kind] = {"n": n, "unknown_share": row["unknown"] / max(n, 1),
+                     "accuracy_when_known": row[kind] / max(known, 1), "row": row}
+    out["pet_only_false_presence"] = pet_only_present / max(pet_only_ticks, 1)
+    return out

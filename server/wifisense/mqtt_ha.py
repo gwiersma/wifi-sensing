@@ -186,6 +186,10 @@ class HomeAssistantMqtt:
             "name": self.T("people_count"), "state_topic": st, "state_class": "measurement",
             "icon": "mdi:account-group", "unit_of_measurement": self.T("unit_people"),
             "value_template": "{{ value_json.count }}"})
+        for cls, icon in (("adults", "mdi:human-male"), ("children", "mdi:human-child"), ("pets", "mdi:paw")):
+            self._entity("sensor", f"{k}_{cls}", dev, {
+                "name": self.T(f"count_{cls}"), "state_topic": st, "state_class": "measurement",
+                "icon": icon, "value_template": f"{{{{ value_json.{cls} | default(0) }}}}"})
         self._entity("sensor", f"{k}_motion_level", dev, {
             "name": self.T("motion_level"), "state_topic": st, "state_class": "measurement",
             "icon": "mdi:motion-sensor", "entity_category": "diagnostic",
@@ -307,11 +311,13 @@ class HomeAssistantMqtt:
         for r in state["rooms"]:
             payload = {
                 "presence": r["presence"], "count": r["count"], "motion_level": r["motion_level"],
+                "adults": r.get("adults", 0), "children": r.get("children", 0), "pets": r.get("pets", 0),
                 "breathing_bpm": r.get("breathing_bpm"),
                 "possible_fall": r.get("possible_fall", False), "fall": r.get("fall"),
                 "floor": r["floor"], "postures": r["posture_counts"],
                 "last_calibration": r["last_calibration"],
-                "persons": [{k: p[k] for k in ("id", "x", "y", "posture", "confidence")} for p in r["persons"]],
+                "persons": [{k: p.get(k) for k in ("id", "x", "y", "posture", "confidence", "body_class")}
+                            for p in r["persons"]],
                 "zones": {z["name"]: {"count": z["count"], "occupied": z["occupied"],
                                       **({"sleep": z["sleep"]} if z.get("sleep") else {})}
                           for z in r["zones"]},

@@ -243,7 +243,9 @@ class MonitorSource(BaseModel):
 
 class SimulatorSource(BaseModel):
     enabled: bool = False
-    persons: int = 3          # Spread across the rooms
+    persons: int = 3          # adults, spread across the rooms
+    children: int = 0         # extra simulated children (~1.2 m)
+    pets: int = 0             # extra simulated cats/dogs
     rate_hz: float = 20.0
     features: bool = False
     feature_window_ms: int = Field(default=500, ge=250, le=500)
