@@ -22,6 +22,7 @@ from .breathing import link_series
 from .protocol import FeatureSample, Sample
 
 EPS = 1e-6
+RATE_INTERVAL_S = 1.0    # packet rate = packets counted over at least this long
 NOISE_Z = 2.0
 
 
@@ -96,6 +97,8 @@ class Link:
     summaries: deque[FeatureSample] = field(default_factory=deque)
     _summary_cache: tuple[float, LinkFeatures | None] | None = field(default=None, init=False)
     _still_since: float | None = field(default=None, init=False)
+    _rate_started: float | None = field(default=None, init=False)
+    _rate_start_count: int = field(default=0, init=False)
     # Most recent motion-free features, for automatic per-room recalibration.
     _quiet: deque = field(default_factory=lambda: deque(maxlen=QUIET_KEEP), init=False)
 
@@ -146,12 +149,17 @@ class Link:
             self.samples.popleft()
 
     def _record(self, s: Sample | FeatureSample, count: int) -> None:
-        if self.last_t:
-            dt = s.t - self.last_t
-            if dt > 0:
-                self.rate_hz = 0.9 * self.rate_hz + 0.1 * (count / dt)
-        self.last_t = s.t
+        # Count packets over >= RATE_INTERVAL_S. A per-packet 1/dt average explodes on
+        # UDP bursts (datagrams arriving microseconds apart): the field test showed
+        # "105 Hz" links that really ran at ~20 Hz.
         self.count += count
+        if self._rate_started is None or s.t - self.last_t > self.buffer_s:
+            self.rate_hz = 0.0
+            self._rate_started, self._rate_start_count = s.t, self.count
+        elif (elapsed := s.t - self._rate_started) >= RATE_INTERVAL_S:
+            self.rate_hz = (self.count - self._rate_start_count) / elapsed
+            self._rate_started, self._rate_start_count = s.t, self.count
+        self.last_t = s.t
         self.from_ap = self.from_ap or s.from_ap
 
     def _add_summary(self, s: FeatureSample) -> None:
