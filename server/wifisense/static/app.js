@@ -485,7 +485,7 @@ function renderRoomCard() {
   const persons = r.persons.length ? r.persons.map((p) => `
     <div class="p-row" style="color:${color(p.id)}">
       <svg viewBox="-100 -180 200 235" aria-hidden="true"><use href="#${skeletons.glyphId(r.id, p.id)}"/></svg>
-      <div><b>${esc(personLabel(p))}</b> – ${esc(postureLabel(p.posture))}${bodyLabel(p) ? ` · ${esc(bodyLabel(p))}` : ""}
+      <div><b>${esc(personLabel(p))}</b> – ${esc(postureLabel(p.posture))}${bodyLabel(p) ? ` · ${esc(bodyLabel(p))}` : ""}${breathingBadge(p)}
         <div class="meta">(${fmt(p.x)}, ${fmt(p.y)}) m · ${fmt(p.speed)} m/s · ${esc(I18n.postureMethod(p.method))}</div></div>
       <div class="conf" title="${th("confidence", { percent: Math.round(p.confidence * 100) })}"><i style="width:${clamp(p.confidence * 100, 0, 100)}%"></i></div>
     </div>`).join("") : `<p class="empty">${th(r.presence ? "positionUncertain" : "nobodyDetected")}</p>`;
@@ -499,12 +499,26 @@ function renderRoomCard() {
       <div class="stat"><b>${esc(r.count)}</b><span>${th("people")}</span></div>
       <div class="stat"><b>${fmt(r.motion_level)}</b><span>${th("motion")}</span></div>
       <div class="stat"><b>${r.zones.filter((z) => z.occupied).length}/${r.zones.length}</b><span>${th("zonesOccupied")}</span></div>
+      <div class="stat stat-breathing" ${breathingTitle(r)}><b>${lungs}${esc(bpm(r.breathing_bpm))}</b><span>${th("breathing")}</span></div>
     </div>
+    ${hasBreathing(r) ? `<p class="hint breathing-hint">${th("breathingHint")}</p>` : ""}
     <div class="persons">${persons}</div>`);
 }
 
-// ------------------------------------------------------------- bottom sheet
+// ---------------------------------------------------------------- breathing
 const bpm = (v) => v == null ? "–" : t("perMinute", { value: fmt(v) });
+const lungs = `<svg class="lungs" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-lungs"/></svg>`;
+const hasBreathing = (room) => room.breathing_bpm != null || room.persons.some((p) => p.breathing_bpm != null);
+const breathingTitle = (x) => x.breathing_bpm == null ? ""
+  : `title="${th("breathingConfidence", { percent: Math.round((x.breathing_confidence ?? 0) * 100) })}"`;
+
+// Shown next to posture only when a rate is known (the person is still).
+function breathingBadge(person) {
+  if (person.breathing_bpm == null) return "";
+  return ` <span class="breath-badge" ${breathingTitle(person)}>${lungs}${esc(bpm(person.breathing_bpm))}</span>`;
+}
+
+// ------------------------------------------------------------- bottom sheet
 const clockTime = (epoch) => new Date(epoch * 1000).toLocaleTimeString(I18n.locale(), { hour: "2-digit", minute: "2-digit" });
 
 function bedZones(room) {
@@ -537,7 +551,7 @@ function renderSheet() {
   el.hidden = false;
   const persons = r.persons.map((p) => `<li style="color:${color(p.id)}">
       <svg viewBox="-100 -180 200 235" aria-hidden="true"><use href="#${skeletons.glyphId(r.id, p.id)}"/></svg>
-      <span><b>${esc(personLabel(p))}</b> ${esc(personDetail(p))}${p.breathing_bpm != null ? ` · ${esc(bpm(p.breathing_bpm))}` : ""}</span>
+      <span><b>${esc(personLabel(p))}</b> ${esc(personDetail(p))}${breathingBadge(p)}</span>
     </li>`).join("");
   const beds = bedZones(r).map((z) => `<li><b>${esc(z.name)}</b> ${sleepSummary(z)}</li>`).join("");
   renderMarkup(el, `
@@ -550,13 +564,13 @@ function renderSheet() {
     </div>
     <dl class="sheet-stats">
       <div><dt>${th("people")}</dt><dd>${esc(r.count)}</dd></div>
-      <div><dt>${th("breathing")}</dt><dd>${esc(bpm(r.breathing_bpm))}</dd></div>
+      <div ${breathingTitle(r)}><dt>${th("breathing")}</dt><dd>${lungs}${esc(bpm(r.breathing_bpm))}</dd></div>
       ${r.heart_rate_bpm != null ? `<div><dt>${th("heartRate")}</dt><dd>${esc(t("perMinute", { value: Math.round(r.heart_rate_bpm) }))}</dd></div>` : ""}
       <div><dt>${th("fallStatus")}</dt><dd>${fallStatus(r)}</dd></div>
     </dl>
     ${persons ? `<ul class="sheet-persons">${persons}</ul>` : `<p class="empty">${th(r.presence ? "positionUncertain" : "nobodyDetected")}</p>`}
     ${beds ? `<h3>${th("sleep")}</h3><ul class="sheet-beds">${beds}</ul>` : ""}
-    <p class="hint">${th("estimateHint")}</p>`);
+    <p class="hint">${th(hasBreathing(r) ? "breathingHint" : "estimateHint")}</p>`);
 }
 
 function closeSheet() {

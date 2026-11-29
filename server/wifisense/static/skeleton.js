@@ -20,13 +20,17 @@ const TRAIL_SECONDS = 10;
 const TRAIL_SEGMENTS = 8;
 const TRAIL_MIN_STEP = 0.03;  // metres between trail points
 const CHILD_SCALE = 0.72;
+const IDLE_BREATHS_PER_MINUTE = 16.8;
+const MIN_BPM = 4, MAX_BPM = 40;
+// Chest rise in metres: a little more visible when it follows a measured rate.
+const IDLE_BREATH = 0.015, MEASURED_BREATH = 0.02;
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
-function bodyPose(posture, phase, idle, speed) {
+// breath is the chest rise in metres for this frame.
+function bodyPose(posture, phase, idle, speed, breath) {
   const walking = posture === "walking";
   const seated = posture === "sitting";
   const lying = posture === "lying";
-  const breath = Math.sin(idle) * 0.015;
   const sway = Math.sin(idle * 0.53) * 0.024;
   const stride = clamp(speed * 0.24, 0.08, 0.36);
   const bob = walking ? Math.sin(phase * 2) * 0.027 : 0;
@@ -177,7 +181,7 @@ class PlanSkeletons {
       fromWeights: weights, toWeights: weights, blend: 1,
       x: person.x, y: person.y, vx: 0, vy: 0, opacity: 0,
       heading: moving ? Math.atan2(person.vy, person.vx) : 1.05,
-      speed: person.speed, phase: 0, idle: this.nextId,
+      speed: person.speed, phase: 0, idle: this.nextId, breath: this.nextId, breathAmount: IDLE_BREATH,
     };
     this.place(track);
     return track;
@@ -245,6 +249,12 @@ class PlanSkeletons {
     track.speed += (target.speed - track.speed) * easing;
     track.phase = (track.phase + dt * TAU * clamp(0.5 + track.speed * 0.55, 0.5, 2.25)) % TAU;
     track.idle = (track.idle + dt * TAU * 0.28) % (TAU * 100);
+    // Breathe at the reported rate when there is one, otherwise the idle rate.
+    const bpm = target.breathing_bpm;
+    const measured = Number.isFinite(bpm) && bpm > 0;
+    const rate = measured ? clamp(bpm, MIN_BPM, MAX_BPM) : IDLE_BREATHS_PER_MINUTE;
+    track.breath = (track.breath + dt * TAU * rate / 60) % (TAU * 100);
+    track.breathAmount += ((measured ? MEASURED_BREATH : IDLE_BREATH) - track.breathAmount) * easing;
 
     if (track.blend < 1) {
       track.blend = Math.min(track.blend + dt / TRANSITION_SECONDS, 1);
@@ -260,7 +270,7 @@ class PlanSkeletons {
     for (const [i, posture] of POSES.entries()) {
       const weight = track.weights[i];
       if (weight === 0) continue;
-      const pose = bodyPose(posture, track.phase, track.idle, track.speed);
+      const pose = bodyPose(posture, track.phase, track.idle, track.speed, Math.sin(track.breath) * track.breathAmount);
       for (const [name, [lateral, forward, height]] of Object.entries(pose)) {
         const point = (joints[name] ??= { x: 0, y: 0 });
         point.x += (lateral * dy + forward * dx) * this.scale * weight;
@@ -284,7 +294,7 @@ class PlanSkeletons {
     const f = Math.cos(track.heading) >= 0 ? 1 : -1;
     const down = track.posture === "lying" || track.posture === "sitting";
     const walking = track.posture === "walking";
-    const breath = Math.sin(track.idle) * 0.8;
+    const breath = Math.sin(track.breath) * track.breathAmount * 55;
     const y = down ? -12 : -30;
     const swing = walking ? clamp(track.speed * 10, 3, 10) : 0;
     let d = `M-24 ${y}a24 ${10 + breath} 0 1 0 48 0a24 ${10 + breath} 0 1 0 -48 0`;
