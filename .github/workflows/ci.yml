@@ -54,7 +54,7 @@ jobs:
           source "$IDF_PATH/export.sh"
           idf.py set-target "$IDF_TARGET_NAME" build
           python3 web_bundle.py build build/web
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ matrix.target }}
           path: |
